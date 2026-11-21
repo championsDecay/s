@@ -364,6 +364,22 @@ local CONFIG = {
                 RequiredUnitCount = 8,
                 Names = {"Wolf Guardian", "Ratio Blade", "Sixth Panther", "Bounce Brawler", "Ten Tails Host", "Baryon Chakra", "Beast Scholar", "Earring Fusion", "Perfect Lifeform", "Vessel King", "Storm Mane"},
                 
+            },
+            Z15 = {
+                DisplayName = "Toadmire",
+                MaxLevelCap = 200,
+                DamageBatchSize = 200, -- Damage upgrades per unit before reselecting.
+                RequiredMutations = {
+                    Platinum = 0,
+                    Rainbow = 0,
+                    Frozen = 0,
+                    Inferno = 0,
+                    Nightmare = 0,
+                    Unreal = 8,
+                },
+                RequiredUnitCount = 8,
+                Names = {"Twin Sword Samurai", "Sand Warlord", "Kid Fusion", "Tea Party Queen", "Clown Emperor", "Cat Burglar", "Space Overlord", "Violet Berserker", "Blue Flame Fighter"},
+                
             }
         },
         ActionTimeout = math.huge,
