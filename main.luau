@@ -3,6 +3,86 @@
 -- Workspace auto deletion and Run once must never delete paths the script uses.
 local scriptLoadedAt = os.time()
 
+-- Create the launcher marker once without delaying the rest of startup.
+if game:GetService("RunService"):IsClient() then
+    task.spawn(function()
+        local Players = game:GetService("Players")
+        local player = Players.LocalPlayer
+        while not player do
+            task.wait(0.2)
+            player = Players.LocalPlayer
+        end
+        local playerGui = player:WaitForChild("PlayerGui")
+        local name = "LauncherReadinessMarkerV1"
+        local previous = playerGui:FindFirstChild(name)
+        if previous then previous:Destroy() end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = name
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 2147483647
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+        pcall(function()
+            gui.ScreenInsets = Enum.ScreenInsets.None
+            gui.ClipToDeviceSafeArea = false
+        end)
+
+        local canvas = Instance.new("Frame")
+        canvas.Name = "Canvas"
+        canvas.Size = UDim2.fromScale(1, 1)
+        canvas.BackgroundTransparency = 1
+        canvas.BorderSizePixel = 0
+        canvas.Parent = gui
+
+        local marker = Instance.new("Frame")
+        marker.Name = "Marker"
+        marker.AnchorPoint = Vector2.new(0, 1)
+        marker.Size = UDim2.fromOffset(12, 12)
+        marker.Position = UDim2.new(0, 3, 1, -3)
+        marker.BackgroundColor3 = Color3.fromRGB(17, 23, 35)
+        marker.BorderSizePixel = 0
+        marker.ZIndex = 9
+        marker.Parent = canvas
+
+        local colors = {
+            Color3.fromRGB(235, 19, 215),
+            Color3.fromRGB(19, 231, 215),
+            Color3.fromRGB(245, 221, 35),
+            Color3.fromRGB(41, 231, 83),
+        }
+        local cells = {}
+        for index, color in colors do
+            local cell = Instance.new("Frame")
+            cell.Name = "Cell" .. index
+            cell.BorderSizePixel = 0
+            cell.BackgroundColor3 = color
+            cell.ZIndex = 10
+            cell.Parent = marker
+            cells[index] = cell
+        end
+
+        local function layout()
+            local size = canvas.AbsoluteSize
+            local short = math.min(size.X, size.Y)
+            if short <= 0 then return end
+            local edge = math.clamp(math.floor(short * 0.045 + 0.5), 12, 32)
+            edge = edge - edge % 2
+            local margin = math.clamp(math.floor(short * 0.015 + 0.5), 3, 12)
+            local half = (edge - 2) / 2
+            marker.Size = UDim2.fromOffset(edge, edge)
+            marker.Position = UDim2.new(0, margin, 1, -margin)
+            for index, cell in cells do
+                cell.Size = UDim2.fromOffset(half, half)
+                cell.Position = UDim2.fromOffset(1 + ((index - 1) % 2) * half, 1 + math.floor((index - 1) / 2) * half)
+            end
+        end
+        canvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+        gui.Parent = playerGui
+        layout()
+    end)
+end
+
 local CONFIG = {
     General = {
         WorkspaceCleanupEnabled = false,
