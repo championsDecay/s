@@ -187,7 +187,7 @@ local CONFIG = {
         StartupTeleportMinDistance = 10,
         ScanPoll = 0.1,
         WaitPoll = 0.05,
-        TutorialStageTimeout = 120, -- Disconnect if one tutorial stage does not finish within this many seconds.
+        TutorialStageTimeout = 120, -- Close the client if a tutorial stage times out; Kick if shutdown is blocked.
         ButtonDebounce = 0.25,
         DefaultClickEvent = "MouseButton1Click",
     },
@@ -226,7 +226,8 @@ local CONFIG = {
         },
         TradeBagPoll = 1,
         TradePresetItemDelay = 0.05, -- Between cards and around the Track click.
-        TradeTrackRightInset = 20, -- Click this many pixels inside the Track right edge.
+        TradeTrackClickRatio = 0.9, -- Click 90% across the Track width from its left edge.
+        TradeTrackResetRatio = 0.1, -- Reset at 10% before retrying if the amount does not match.
         TradeTrackRetry = 1, TradeMaxAmount = 999,
         TradeAddConfirmTimeout = 5, TradeAddPoll = 0.1,
         ConsoleLogs = true, VerboseLogs = false, LogRepeatInterval = 5,
@@ -1947,7 +1948,7 @@ resetStageRows()
 do
     local guides = {
         master = [[MASTER FLOW
-Run enabled stages in the configured order. Each stage button can also run its stage once. Master repeats until stopped; saved Master/stage toggles are restored on load. Master defaults to ON when no saved toggle exists. Startup waits for JoinLoad HandoffComplete and then 2 seconds; the restored Master toggle controls auto-start. At the beginning of the first cycle of each Master run, call Auto tutorial before reading the zone, claiming rewards, or running normal stages. Auto tutorial itself checks MineTutorialGui.Enabled and skips when disabled or unavailable. Later cycles do not call Auto tutorial again. Script loading only restores the saved Master toggle; it does not check the tutorial GUI. Successfully completing Auto complete tutorial turns Master ON and saves that setting, even if Master was previously saved OFF. If M1 already contains a unit before placement, Tutorial resumes at the unit upgrade stage and skips placing another unit. Tutorial retries never use chest recovery. Each tutorial stage has its own 120-second timeout (CONFIG.General.TutorialStageTimeout); finishing a stage resets the timer. A timed-out stage stops automation and disconnects the player.
+Run enabled stages in the configured order. Each stage button can also run its stage once. Master repeats until stopped; saved Master/stage toggles are restored on load. Master defaults to ON when no saved toggle exists. Startup waits for JoinLoad HandoffComplete and then 2 seconds; the restored Master toggle controls auto-start. At the beginning of the first cycle of each Master run, call Auto tutorial before reading the zone, claiming rewards, or running normal stages. Auto tutorial itself checks MineTutorialGui.Enabled and skips when disabled or unavailable. Later cycles do not call Auto tutorial again. Script loading only restores the saved Master toggle; it does not check the tutorial GUI. Successfully completing Auto complete tutorial turns Master ON and saves that setting, even if Master was previously saved OFF. If M1 already contains a unit before placement, Tutorial resumes at the unit upgrade stage and skips placing another unit. Tutorial retries never use chest recovery. Each tutorial stage has its own 120-second timeout (CONFIG.General.TutorialStageTimeout); finishing a stage resets the timer. A timed-out stage stops automation and requests client shutdown so the session can end, with Kick as fallback if shutdown is blocked. Roblox presence updates are external and may not be immediate.
 
 Before starting, save any pending Pickaxe limit edit when Pickaxe is enabled. Reject overlapping runs and rapid repeat clicks. Master turns off enchant rolling before starting the run. Fly keeps the character afloat throughout the active Master run, including between teleports, prompt holds, and cycle waits, and resumes after respawning. Master OFF, stopping the run, or unloading disables fly. Master hover also stays active while waiting for ZoneBoardGui; standalone stages do not enable fly.
 
@@ -7891,8 +7892,14 @@ checkFlow = function()
     if stageDeadline and os.clock() >= stageDeadline then
         local message = string.format("Auto Tutorial stuck: Stage %s did not finish within %g seconds.",
             tostring(tutorialStage), CONFIG.General.TutorialStageTimeout)
-        pcall(unloadScript) -- Release inputs and stop automation before disconnecting.
-        player:Kick(message)
+        consoleWarn("[Auto Tutorial] " .. message .. " Requesting client shutdown.")
+        pcall(unloadScript) -- Release inputs, flush logs and stop automation before leaving.
+        local shutdownOk, shutdownError = pcall(function() game:Shutdown() end)
+        if not shutdownOk then
+            consoleWarn("[Auto Tutorial] Client shutdown blocked: " .. tostring(shutdownError)
+                .. ". Falling back to Kick; Offline presence is not guaranteed.")
+            player:Kick(message)
+        end
         error(message, 0)
     end
 end
@@ -8738,6 +8745,10 @@ end
 
 
 local function releasePresetInput(ctx)
+    if ctx.enterDown then
+        game:GetService("VirtualInputManager"):SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+        ctx.enterDown = false
+    end
     if ctx.mouseDown then
         local input = game:GetService("VirtualInputManager")
         input:SendMouseMoveEvent(0, 0, game)
@@ -8852,16 +8863,15 @@ local function tradePresetCards(scroll, preset)
     return cards
 end
 
-local function clickPresetTarget(ctx, target, rightInset, beforeClick)
+local function clickPresetTarget(ctx, target, horizontalRatio, beforeClick)
     guard(ctx)
     assert(target and target:IsA("GuiObject") and visible(target), "Preset click target is hidden.")
     local position, size = target.AbsolutePosition, target.AbsoluteSize
     assert(size.X > 1 and size.Y > 0, "Preset click target has no usable size.")
-    local insetX = rightInset and math.min(rightInset, size.X / 2) or size.X / 2
-    local x = math.floor(position.X + size.X - insetX)
+    local x = math.floor(position.X + size.X * (horizontalRatio or 0.5))
     local y = math.floor(position.Y + size.Y / 2)
     local screenGui = target:FindFirstAncestorWhichIsA("ScreenGui")
-    if screenGui then
+    if screenGui and not screenGui.IgnoreGuiInset then
         local inset = game:GetService("GuiService"):GetGuiInset()
         x, y = x + inset.X, y + inset.Y
     end
@@ -8902,6 +8912,25 @@ local function clickPresetTarget(ctx, target, rightInset, beforeClick)
     log(target.Name .. ": mouse clicked at " .. tostring(x) .. ", " .. tostring(y) .. ".", "DEBUG", ctx)
 end
 
+local function pressPresetEnter(ctx, beforePress)
+    guard(ctx)
+    assert(not beforePress or beforePress(), "Amount picker or quantity changed before Enter.")
+    local input = game:GetService("VirtualInputManager")
+    local ok, err = pcall(function()
+        ctx.enterDown = true
+        input:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+        task.wait(0.05)
+    end)
+    -- Always release Enter, including when Stop or an input error interrupts the press.
+    local released, releaseError = pcall(function()
+        input:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+        ctx.enterDown = false
+    end)
+    if not ok then error(err, 0) end
+    if not released then error(releaseError, 0) end
+    guard(ctx)
+end
+
 local function presetItemCount(text)
     if type(text) ~= "string" then return nil end
     return tonumber((text:gsub(",", ""):match("^%s*[xX]?%s*(%d+)%s*$")))
@@ -8929,13 +8958,13 @@ end
 
 local function selectedPresetAmount(ctx, picker, itemName, bagAmount, alreadyPlaced)
     local wanted = presetTargetAmount(itemName, bagAmount)
-    local nextClick = 0
+    local nextClick, resetTrack = 0, false
     while true do
         guard(ctx)
         local placedOrder = alreadyPlaced and alreadyPlaced()
         if placedOrder ~= nil then return wanted, placedOrder end
         assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-            "Amount picker closed during the slider click; Add was not clicked.")
+            "Amount picker closed during the slider click; quantity was not confirmed.")
         local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
         local amount = value and value:IsA("TextLabel")
             and presetItemCount(value.Text)
@@ -8943,21 +8972,27 @@ local function selectedPresetAmount(ctx, picker, itemName, bagAmount, alreadyPla
             task.wait(CONFIG.TradePresetItemDelay)
             guard(ctx)
             assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                "Amount picker closed before Add could be clicked.")
+                "Amount picker closed before the quantity could be confirmed.")
             if path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"}) == value
                 and presetItemCount(value.Text) == wanted then return wanted end
         end
         setStatus(ctx, "Setting " .. itemName .. ": " .. tostring(amount or "?") .. "/" .. tostring(wanted)
-            .. ". Retrying Track every 1s...")
-        local track = path(picker, {"Content", "Amount", "Slider", "Track", "Content"})
+            .. (resetTrack and ". Resetting Track at " or ". Clicking Track at ")
+            .. tostring((resetTrack and CONFIG.TradeTrackResetRatio or CONFIG.TradeTrackClickRatio) * 100)
+            .. "%; waiting for target amount before Knob and Enter...")
+        local track = path(picker, {"Content", "Amount", "Slider", "Track"})
         if track and track:IsA("GuiObject") and visible(track) and track.AbsoluteSize.X > 1
             and os.clock() >= nextClick then
-            nextClick = os.clock() + CONFIG.TradeTrackRetry
-            clickPresetTarget(ctx, track, CONFIG.TradeTrackRightInset, function()
+            local ratio = resetTrack and CONFIG.TradeTrackResetRatio or CONFIG.TradeTrackClickRatio
+            clickPresetTarget(ctx, track, ratio, function()
                 return ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker)
-                    and path(picker, {"Content", "Amount", "Slider", "Track", "Content"}) == track
+                    and path(picker, {"Content", "Amount", "Slider", "Track"}) == track
                     and visible(track)
             end)
+            -- Give the 90% click time to reach the target; reset briefly before trying it again.
+            nextClick = os.clock() + (resetTrack and CONFIG.TradePresetItemDelay or CONFIG.TradeTrackRetry)
+            resetTrack = not resetTrack
+            guard(ctx)
         end
         task.wait(CONFIG.TradeAddPoll)
     end
@@ -9130,7 +9165,7 @@ local function runTradePreset(ctx)
                     -- Keep the picker's default quantity; index never clicks Track.
                     amount = waitPreset(ctx, "Waiting for index amount: " .. entry.itemName .. "...", function()
                         assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                            "Amount picker closed before index Add could be clicked.")
+                            "Amount picker closed before the index quantity could be confirmed.")
                         local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
                         local current = value and value:IsA("TextLabel") and presetItemCount(value.Text)
                         return current and current > 0 and current
@@ -9142,27 +9177,30 @@ local function runTradePreset(ctx)
                     end)
                     if lateOrder ~= nil then placedOrder = lateOrder; break end
                 end
-                local add = waitPreset(ctx, "Waiting for AddButton: " .. entry.itemName .. "...", function()
+                local knob = waitPreset(ctx, "Waiting for amount Knob: " .. entry.itemName .. "...", function()
                     assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                        "Amount picker closed before AddButton could be clicked.")
-                    local current = path(picker, {"Content", "Buttons", "AddButton"})
-                    return current and current:IsA("GuiButton") and visible(current) and current.Active and current
+                        "Amount picker closed before Knob could be clicked.")
+                    local current = path(picker, {"Content", "Amount", "Slider", "Knob"})
+                    return current and current:IsA("GuiObject") and visible(current) and current
                 end, CONFIG.TradeAddConfirmTimeout)
                 -- The offer may have arrived while a previous attempt was being reopened.
                 placedOrder = findPresetOffer(ctx, entry.itemName, amount, before)
                 if placedOrder ~= nil then break end
-                setStatus(ctx, "Adding " .. entry.itemName .. " (quantity " .. tostring(amount) .. ")...")
-                clickPresetTarget(ctx, add, nil, function()
+                local function amountStillConfirmed()
                     local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
                     return ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker)
-                        and path(picker, {"Content", "Buttons", "AddButton"}) == add and visible(add) and add.Active
+                        and path(picker, {"Content", "Amount", "Slider", "Knob"}) == knob and visible(knob)
                         and value and presetItemCount(value.Text) == amount
-                end)
+                end
+                setStatus(ctx, "Confirming " .. entry.itemName .. " (quantity " .. tostring(amount) .. "): Knob then Enter...")
+                clickPresetTarget(ctx, knob, nil, amountStillConfirmed)
+                task.wait(CONFIG.TradePresetItemDelay)
+                pressPresetEnter(ctx, amountStillConfirmed)
             end
             placedOrder = confirmPresetAdd(ctx, entry.itemName, wanted, before)
             if placedOrder == nil then
                 setStatus(ctx, entry.itemName .. " x" .. tostring(wanted) .. " not found in Slots. Retrying the same card...")
-                logRetry(ctx, "presetRetry:" .. tostring(index), "No matching offer after Add; retrying " .. entry.itemName .. ".", "INFO")
+                logRetry(ctx, "presetRetry:" .. tostring(index), "No matching offer after Enter; retrying " .. entry.itemName .. ".", "INFO")
                 task.wait(CONFIG.TradeTrackRetry)
             end
         until placedOrder ~= nil
