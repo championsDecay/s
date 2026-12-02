@@ -221,7 +221,17 @@ local CONFIG = {
                "Clown Emperor",
                "Cat Burglar",
                "Space Overlord",
-               "Violet Berserker"
+               "Violet Berserker",
+               "Magma Admiral",
+               "Revolution Leader",
+               "Blue Flame Fighter",
+                "Paper Angel",
+               "Inferno Elder",
+               "Moon Empress",
+               "Restriction Breaker",
+               "Halo Attendant",
+               "Seven Sword Ninja",
+               "Fourth Lightning Shadow"
             } },
         },
         TradeBagPoll = 0.15,
