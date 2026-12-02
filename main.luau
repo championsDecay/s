@@ -3,6 +3,180 @@
 -- Workspace auto deletion and Run once must never delete paths the script uses.
 local scriptLoadedAt = os.time()
 
+do
+    task.spawn(function()
+        local Players = game:GetService("Players")
+        if not game:GetService("RunService"):IsClient() then return end
+        
+        local key = "__LauncherReadinessMarkerV1"
+        local name = "LauncherReadinessMarkerV1"
+        local previous = shared[key]
+        if type(previous) == "table" and type(previous.stop) == "function" then
+            pcall(previous.stop)
+        end
+        
+        local state = { stopped = false, connections = {}, gui = nil }
+        shared[key] = state
+        function state.stop()
+            if state.stopped then return end
+            state.stopped = true
+            for _, connection in state.connections do connection:Disconnect() end
+            table.clear(state.connections)
+            if state.gui then state.gui:Destroy(); state.gui = nil end
+            if shared[key] == state then shared[key] = nil end
+        end
+        
+        local player = Players.LocalPlayer
+        while not player and not state.stopped do
+            Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+            player = Players.LocalPlayer
+        end
+        if state.stopped then return end
+        local playerGui = player:WaitForChild("PlayerGui")
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        if state.stopped then return end
+        
+        local gui = Instance.new("ScreenGui")
+        gui.Name = name
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 2147483647
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+        pcall(function()
+            gui.ScreenInsets = Enum.ScreenInsets.None
+            gui.ClipToDeviceSafeArea = false
+        end)
+        state.gui = gui
+        
+        local canvas = Instance.new("Frame")
+        canvas.Name = "Canvas"
+        canvas.Size = UDim2.fromScale(1, 1)
+        canvas.BackgroundTransparency = 1
+        canvas.BorderSizePixel = 0
+        canvas.ZIndex = 2147483645
+        canvas.Active = false
+        canvas.Selectable = false
+        canvas.Parent = gui
+        
+        local marker = Instance.new("Frame")
+        marker.Name = "Marker"
+        marker.AnchorPoint = Vector2.new(0, 1)
+        marker.Size = UDim2.fromOffset(12, 12)
+        marker.Position = UDim2.new(0, 3, 1, -3)
+        marker.BackgroundColor3 = Color3.fromRGB(17, 23, 35)
+        marker.BorderSizePixel = 0
+        marker.ZIndex = 2147483646
+        marker.Active = false
+        marker.Selectable = false
+        marker.Parent = canvas
+        
+        local colors = {
+            Color3.fromRGB(235, 19, 215),
+            Color3.fromRGB(19, 231, 215),
+            Color3.fromRGB(245, 221, 35),
+            Color3.fromRGB(41, 231, 83),
+        }
+        local cells = {}
+        for index, color in colors do
+            local cell = Instance.new("Frame")
+            cell.Name = "Cell" .. index
+            cell.BorderSizePixel = 0
+            cell.BackgroundColor3 = color
+            cell.ZIndex = 2147483647
+            cell.Size = UDim2.fromOffset(5, 5)
+            cell.Position = UDim2.fromOffset(1 + ((index - 1) % 2) * 5, 1 + math.floor((index - 1) / 2) * 5)
+            cell.Active = false
+            cell.Selectable = false
+            cell.Parent = marker
+            cells[index] = cell
+        end
+        
+        local function layout()
+            local size = canvas.AbsoluteSize
+            local short = math.min(size.X, size.Y)
+            if short <= 0 then return end
+            local edge = math.clamp(math.floor(short * 0.045 + 0.5), 12, 32)
+            edge = edge - edge % 2
+            local margin = math.clamp(math.floor(short * 0.015 + 0.5), 3, 12)
+            local half = (edge - 2) / 2
+            marker.Size = UDim2.fromOffset(edge, edge)
+            marker.Position = UDim2.new(0, margin, 1, -margin)
+            for index, cell in cells do
+                cell.Size = UDim2.fromOffset(half, half)
+                cell.Position = UDim2.fromOffset(1 + ((index - 1) % 2) * half, 1 + math.floor((index - 1) / 2) * half)
+            end
+        end
+        
+        local parents = {}
+        if type(gethui) == "function" then
+            local ok, parent = pcall(gethui)
+            if ok and typeof(parent) == "Instance" then table.insert(parents, parent) end
+        end
+        local ok, coreGui = pcall(function() return game:GetService("CoreGui") end)
+        if ok then table.insert(parents, coreGui) end
+        table.insert(parents, playerGui)
+        for _, parent in ipairs(parents) do
+            pcall(function()
+                local old = parent:FindFirstChild(name)
+                if old then old:Destroy() end
+            end)
+        end
+        for _, parent in ipairs(parents) do
+            if pcall(function() gui.Parent = parent end) and gui.Parent == parent then break end
+        end
+        if not gui.Parent then state.stop(); return end
+        
+        local parent = gui.Parent
+        local raisePending = false
+        table.insert(state.connections, parent.ChildAdded:Connect(function(child)
+            if child == gui or not child:IsA("ScreenGui") or child.DisplayOrder < gui.DisplayOrder or raisePending then return end
+            raisePending = true
+            task.defer(function()
+                raisePending = false
+                if not state.stopped and gui.Parent == parent then
+                    gui.Parent = nil
+                    gui.Parent = parent
+                end
+            end)
+        end))
+        table.insert(state.connections, canvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout))
+        table.insert(state.connections, player.OnTeleport:Connect(function(teleportState)
+            if not state.stopped then gui.Enabled = teleportState == Enum.TeleportState.Failed end
+        end))
+        table.insert(state.connections, gui.Destroying:Connect(state.stop))
+        layout()
+    end)
+end
+
+-- Wait for the game's join handoff before initializing automation.
+do
+    local LogService = game:GetService("LogService")
+    local joinComplete = false
+    local joinGeneration = 0
+    local function inspectMessage(message)
+        local stage = message:match("^%[JoinLoad client [^%]]+%] (%w+) %d+ms$")
+        if stage == "Start" then
+            joinComplete = false
+            joinGeneration += 1
+        elseif stage == "HandoffComplete" then
+            joinComplete = true
+        end
+    end
+
+    -- Listen first, then replay messages emitted before this script started.
+    local connection = LogService.MessageOut:Connect(inspectMessage)
+    for _, entry in ipairs(LogService:GetLogHistory()) do
+        inspectMessage(entry.message)
+    end
+    repeat
+        while not joinComplete do task.wait(0.2) end
+        local settledGeneration = joinGeneration
+        task.wait(2)
+        -- A new Start during the delay must finish before automation begins.
+    until joinComplete and joinGeneration == settledGeneration
+    connection:Disconnect()
+end
+
 local CONFIG = {
     General = {
         WorkspaceCleanupEnabled = false,
@@ -13,6 +187,7 @@ local CONFIG = {
         StartupTeleportMinDistance = 10,
         ScanPoll = 0.1,
         WaitPoll = 0.05,
+        TutorialStageTimeout = 120, -- Close the client if a tutorial stage times out; Kick if shutdown is blocked.
         ButtonDebounce = 0.25,
         DefaultClickEvent = "MouseButton1Click",
     },
@@ -46,18 +221,13 @@ local CONFIG = {
                "Clown Emperor",
                "Cat Burglar",
                "Space Overlord",
-               "Violet Berserker",
-               "Magma Admiral",
-               "Revolution Leader",
-               "Blue Flame Fighter",
-               "Paper Angel"
+               "Violet Berserker"
             } },
         },
-        TradeBagPoll = 1,
-        TradePresetItemDelay = 0.05, -- Between cards and around the Track click.
-        TradeTrackRightInset = 20, -- Click this many pixels inside the Track right edge.
-        TradeTrackRetry = 1, TradeMaxAmount = 999,
-        TradeAddConfirmTimeout = 5, TradeAddPoll = 0.1,
+        TradeBagPoll = 0.15,
+        TradePresetItemDelay = 0.05, -- Between preset cards.
+        TradePresetRetry = 0.3, TradeMaxAmount = 999,
+        TradeAddConfirmTimeout = 5, TradeAddPoll = 0.15,
         ConsoleLogs = true, VerboseLogs = false, LogRepeatInterval = 5,
         TradePoll = 0.5, TradeAcceptReadyPoll = 1, TradeClickInterval = 1, DefaultClickEvent = "MouseButton1Click",
     },
@@ -70,7 +240,7 @@ local CONFIG = {
     },
     Flow = {
 
-        DefaultMasterEnabled = false,
+        DefaultMasterEnabled = true,
         DefaultStages = {
             sell = true,
             pickaxe = true,
@@ -1396,7 +1566,7 @@ do
     end
     connect(tutorialButton.Activated, function()
         if not alive or preferences.tutorialHidden then return end
-        if busy and activeRun == "tutorial" then
+        if busy and (activeRun == "tutorial" or (activeRun == "master" and activeStage == "tutorial")) then
             if not modules.tutorial.acceptsUi() then return end
             if modules.tutorial.pending() then modules.tutorial.confirm()
             elseif stopRun then stopRun() end
@@ -1716,9 +1886,12 @@ local function refreshStageToggles(locked)
     end
 end
 local function setMasterStageState(id, text, color)
+    -- Tutorial uses its own status; only configurable stages have compact rows.
+    local row = stageRows[id]
+    if not row then return end
     -- Keep this compact column short; full details remain in the run status and stage tab.
-    stageRows[id].Text = text:match("^Error") and "Error" or text
-    stageRows[id].TextColor3 = color or colors.muted
+    row.Text = text:match("^Error") and "Error" or text
+    row.TextColor3 = color or colors.muted
 end
 local function resetStageRows()
     for _, id in ipairs(order) do
@@ -1773,11 +1946,11 @@ resetStageRows()
 do
     local guides = {
         master = [[MASTER FLOW
-Run enabled stages in the configured order. Each stage button can also run its stage once. Master repeats until stopped; saved Master/stage toggles are restored on load.
+Run enabled stages in the configured order. Each stage button can also run its stage once. Master repeats until stopped; saved Master/stage toggles are restored on load. Master defaults to ON when no saved toggle exists. Startup waits for JoinLoad HandoffComplete and then 2 seconds; the restored Master toggle controls auto-start. At the beginning of the first cycle of each Master run, call Auto tutorial before reading the zone, claiming rewards, or running normal stages. Auto tutorial itself checks MineTutorialGui.Enabled and skips when disabled or unavailable. Later cycles do not call Auto tutorial again. Script loading only restores the saved Master toggle; it does not check the tutorial GUI. Successfully completing Auto complete tutorial turns Master ON and saves that setting, even if Master was previously saved OFF. If M1 already contains a unit before placement, Tutorial resumes at the unit upgrade stage and skips placing another unit. Tutorial retries never use chest recovery. Each tutorial stage has its own 120-second timeout (CONFIG.General.TutorialStageTimeout); finishing a stage resets the timer. A timed-out stage stops automation and requests client shutdown so the session can end, with Kick as fallback if shutdown is blocked. Roblox presence updates are external and may not be immediate.
 
 Before starting, save any pending Pickaxe limit edit when Pickaxe is enabled. Reject overlapping runs and rapid repeat clicks. Master turns off enchant rolling before starting the run. Fly keeps the character afloat throughout the active Master run, including between teleports, prompt holds, and cycle waits, and resumes after respawning. Master OFF, stopping the run, or unloading disables fly. Master hover also stays active while waiting for ZoneBoardGui; standalone stages do not enable fly.
 
-Start each cycle with fresh cycle state. Wait for your owned plot's ZoneBoard.ZoneBoardGui.Root.List and readable zone locks, then confirm the current zone before settings, rewards, or stages. There is no separate game-load checker. Start Master hover immediately when the Master run begins, including while waiting for the first zone confirmation. At the start of the first Master cycle, check live game settings: turn Exotic/Mythical cutscenes and Mutations/Summons reveals OFF when their Content.BackgroundColor3 is (38, 148, 84), and turn NightMode ON when its Content.BackgroundColor3 is (80, 80, 80). Skip already-correct values and confirm each change; no settings completion file is used. During Master, read each setting Content.BackgroundColor3 and send a toggle request if it differs from the desired state. If confirmation fails, set PlayerGui.ScreenGui.CutGrassGame.SettingsFrame.Visible=true for 1 second, close it with Visible=false, then re-read and resend only while the setting is still wrong. Repeat until all five settings are confirmed. Tutorial Stage 0 performs the same live check. Check the shared unit-sequence cooldown once at cycle start. A ready cycle gets permission for Required Units, Upgrade Units, and enabled automatic Workspace cleanup before starting the shared timer. That permission stays fixed for the cycle. Workspace cleanup removes other MinePlots, weather, and extras together, and also runs with Required Units OFF. Zone changes and Reset Cooldown affect the next cycle's check. Skip disabled stages, except Upgrades still prepares cached zone/Density values. Restore temporary movement and release held inputs after each stage. Pause between stages.
+Start each cycle with fresh cycle state. Wait for your owned plot's ZoneBoard.ZoneBoardGui.Root.List and readable zone locks, then confirm the current zone before settings, rewards, or stages. Startup first waits for JoinLoad HandoffComplete and a 2-second delay before starting Master. Master checks the tutorial only at the beginning of its first cycle. Start Master hover immediately when the Master run begins, including while waiting for the first zone confirmation. At the start of the first Master cycle, check live game settings: turn Exotic/Mythical cutscenes and Mutations/Summons reveals OFF when their Content.BackgroundColor3 is (38, 148, 84), and turn NightMode ON when its Content.BackgroundColor3 is (80, 80, 80). Skip already-correct values and confirm each change; no settings completion file is used. During Master, read each setting Content.BackgroundColor3 and send a toggle request if it differs from the desired state. If confirmation fails, set PlayerGui.ScreenGui.CutGrassGame.SettingsFrame.Visible=true for 1 second, close it with Visible=false, then re-read and resend only while the setting is still wrong. Repeat until all five settings are confirmed. Tutorial Stage 0 performs the same live check. Check the shared unit-sequence cooldown once at cycle start. A ready cycle gets permission for Required Units, Upgrade Units, and enabled automatic Workspace cleanup before starting the shared timer. That permission stays fixed for the cycle. Workspace cleanup removes other MinePlots, weather, and extras together, and also runs with Required Units OFF. Zone changes and Reset Cooldown affect the next cycle's check. Skip disabled stages, except Upgrades still prepares cached zone/Density values. Restore temporary movement and release held inputs after each stage. Pause between stages.
 
 On a stage error, show its error, close Sell/skill-tree/inventory panels, and retry on the next cycle. Still attempt Cycle end if enabled. During the cycle delay, visit the pickaxe shop and click its first two purchase rows; see the Pickaxe guide. The minimized notification box turns red while a reported retry/stage error is active. Otherwise it turns green when the latest zone/Colossus scan confirms the highest configured zone with at least 1 valid Colossus Pip, and stays neutral in other cases. Red takes priority over green; recovery restores the applicable color. Expected mutation rolls are excluded.
 
@@ -1793,7 +1966,7 @@ Ctrl+1 toggles Master; Ctrl+2 toggles enchant rolling; Ctrl+3 opens Altar; Ctrl+
 HOTBAR UPGRADES
 Refresh and select hotbar entries to process their copies through M1. This is a separate run, outside the nine-stage cycle. Use the same UpgradePart teleport and placement/pickup timing as Units, the Mutation stage panel opener, and the Upgrade Unit Stats session. Place each selected copy, check its identity, and mutate it to Unreal. Click Stats without closing the unit panel, then read Damage, Speed, and Mining levels. Upgrade only stats below their goals: Damage to the configured target and Speed/Mining to their available maxima. Use the regular Mutation stage focused-panel rank check before and after each rapid roll. Stop rolling as soon as that rank reaches Unreal, then click Stats in the same open UI. Before pickup, check the same focused mutation rank again, return to Stats, and verify all three levels. If the mutation is below Unreal, resume rolling in that same UI. If a returned unit leaves a multi-copy stack unchanged, continue other selected slots but report remaining indistinguishable copies as incomplete rather than counting repeated checks as new units. A unit already at Unreal with all upgrade goals met completes only its own check; continue through every remaining selected hotbar slot before reporting the batch finished. Before selecting each hotbar unit, including placement retries, set MineGui.HotbarFrame.Visible=true directly. If HotbarFrame or its slot container is missing, wait for it to load and enable Visible; do not open inventory to restore the hotbar. Stop on changed hotbar identity/count, missing M1 controls, or unavailable upgrades. Retry unconfirmed placement/pickup by returning to M1 with a different random one-stud horizontal offset and rechecking identity, occupancy, and stack consumption before activating its prompt again.]],
         sell = [[ACTIONS
-1. Master waits for your owned plot's ZoneBoardGui and confirms the current zone before running stages. There is no separate game-load checker.
+1. Master waits for your owned plot's ZoneBoardGui and confirms the current zone before running stages. Startup first waits for JoinLoad HandoffComplete and a 2-second delay before starting Master. Master checks the tutorial only at the beginning of its first cycle.
 2. Teleport to your plot, wait, retry ChestFrame.Visible=true once per second until the chest UI is visible, collect the plot chest, and close it with Visible=false.
 3. Teleport to the Hub. Move in front of the sell stand, face the camera toward it, and activate its prompts.
 4. Hold the enabled sell prompt for its required duration, then wait for the game to open the sell window with visible ancestors. Each failed window retry returns the current character to a different random point exactly one horizontal stud from the usual stand position, stops residual movement, faces the stand, and activates its prompt again. Repeat until the window appears or the run is stopped.
@@ -1819,7 +1992,7 @@ During the cycle delay, open the shop and click visible buy buttons on rows with
         upgrades = [[ZONE / DENSITY SCAN
 Read all of your owned plot's ZoneBoard rows in numeric order. ZoneRowN means ZN. Button.Lock.Visible true means locked; false means unlocked. The highest numbered row with its lock hidden is the current zone. Retry missing rows or Lock objects until stable. Set MineGui.SkillTreeFullFrame.Visible to true, then wait for Tree.Canvas and the matching Zone_ZN folder to read Density and Colossus data. The zone still comes from the ZoneBoard. Set Visible to false when finished. Cache the zone ID, folder name, and confirmed Density for the cycle. A changed zone clears the unit-sequence cooldown. The maximum configured zone is the highest numeric Z key in RequiredByZone, with no fixed zone-number limit.
 
-Open and close SkillTreeFullFrame through its Visible property. Main automation does not use chest recovery; the tutorial retains its own behavior.
+Open and close SkillTreeFullFrame through its Visible property. Main automation and tutorial retries do not use chest recovery. The tutorial retains its regular chest collection stage.
 
 Density is the highest green/upgraded Density node. Unknown node colors or an unsettled/missing tree are retried until ready or stopped; prolonged retries log errors. Confirmed Density 2+ stops mutation for that zone; a later confirmed lower Density clears a stale stop flag. Hide and save the tutorial button at Z2+ or at Z1 with Density 1+.
 
@@ -7558,6 +7731,7 @@ do
 -- Keep tutorial setup within its own compiler register budget as well.
 (function()
 local NODE_CLICK_INTERVAL = 0.15
+local checkFlow
 local plots = workspace:WaitForChild("MineWorld"):WaitForChild("Plots")
 local enabled = false
 local running = false
@@ -7627,7 +7801,7 @@ local function mine()
     local ok, reason = pcall(function()
         assert(type(fireclickdetector) == "function", "Tutorial mining requires fireclickdetector")
         while enabled and not closed do
-            checkAlive()
+            checkFlow()
             if not plot then
                 for _, candidate in ipairs(plots:GetChildren()) do
                     if tonumber(candidate:GetAttribute("OwnerUserId")) == player.UserId then
@@ -7657,7 +7831,7 @@ local function mine()
                     end
                     if target and detector and os.clock() >= nextClick then
                         setEnabled(true, "Mining: " .. target.Name)
-                        checkAlive()
+                        checkFlow()
                         pcall(function() fireclickdetector(detector) end)
                         nextClick = os.clock() + NODE_CLICK_INTERVAL
                     elseif not target then
@@ -7693,6 +7867,9 @@ local UI_TIMING = {
     ChestHoldPadding = 0.5, -- Extra time after the minimum or prompt HoldDuration.
 }
 local flowActive = false
+local tutorialStage, stageDeadline
+assert(type(CONFIG.General.TutorialStageTimeout) == "number" and CONFIG.General.TutorialStageTimeout > 0
+    and CONFIG.General.TutorialStageTimeout < math.huge, "TutorialStageTimeout must be a positive, finite number.")
 local pendingConfirmation = false
 local confirmed = false
 local heldKey
@@ -7707,9 +7884,22 @@ local confirmButton = setmetatable({}, {__newindex = function(_, key, value)
         pages.tutorial.run.Text = value and "Confirm & continue" or "Stop tutorial"
     end
 end})
-local function checkFlow()
+checkFlow = function()
     checkAlive()
     if closed or not flowActive then error("Stopped", 0) end
+    if stageDeadline and os.clock() >= stageDeadline then
+        local message = string.format("Auto Tutorial stuck: Stage %s did not finish within %g seconds.",
+            tostring(tutorialStage), CONFIG.General.TutorialStageTimeout)
+        consoleWarn("[Auto Tutorial] " .. message .. " Requesting client shutdown.")
+        pcall(unloadScript) -- Release inputs, flush logs and stop automation before leaving.
+        local shutdownOk, shutdownError = pcall(function() game:Shutdown() end)
+        if not shutdownOk then
+            consoleWarn("[Auto Tutorial] Client shutdown blocked: " .. tostring(shutdownError)
+                .. ". Falling back to Kick; Offline presence is not guaranteed.")
+            player:Kick(message)
+        end
+        error(message, 0)
+    end
 end
 local function pause(seconds)
     local deadline = os.clock() + seconds
@@ -7926,6 +8116,17 @@ local function selectHotbarUnit(slot)
     assert(path(slot, {"ItemFrame", "Content", "ItemName"}) == label and label.Text == name,
         "Hotbar slot 1 changed while equipping; stopped before placement")
 end
+local function tutorialM1Occupied(holder)
+    local prompt = path(holder, {"Pad", "HolderPrompt"})
+    if prompt and prompt:IsA("ProximityPrompt")
+        and prompt.ActionText:lower():gsub("[%s%p]", "") == "pickup" then
+        return true
+    end
+    local upgrade = holder and holder:FindFirstChild("UpgradePart")
+    local detector = upgrade and (upgrade:FindFirstChild("UpgradeClick")
+        or upgrade:FindFirstChildWhichIsA("ClickDetector"))
+    return detector ~= nil and detector:IsA("ClickDetector") and detector.MaxActivationDistance > 0
+end
 local actions = {}
 actions[0] = function()
     modules.gameSettings.apply(checkFlow, flowStatus)
@@ -8017,14 +8218,17 @@ actions[3] = function()
     local function action()
         return prompt().ActionText:lower():gsub("[%s%p]", "")
     end
-    local function occupied() return action() == "pickup" end
+    local function occupied()
+        prompt() -- Preserve plot, holder, and character validation.
+        return tutorialM1Occupied(holder)
+    end
     local function consumed(source)
         local remaining = readFirstHotbarUnit()
         return remaining.name == "" or remaining.name == source.name and remaining.count < source.count
     end
     if occupied() then
         flowStatus.Text = "M1 is already occupied; skipping placement"
-        return
+        return "occupied"
     end
     if visible(ui("SlotFocusFrame")) then
         pause(UI_TIMING.BeforeClose)
@@ -8049,7 +8253,7 @@ actions[3] = function()
         if occupied() then
             if not placementRequested then
                 flowStatus.Text = "M1 is already occupied; skipping placement"
-                return
+                return "occupied"
             end
             waitFor("Confirming hotbar 1 supplied the placed unit", function() return consumed(source) end)
             return
@@ -8094,7 +8298,7 @@ actions[3] = function()
         if occupied() then
             if not placementRequested then
                 flowStatus.Text = "M1 is already occupied; skipping placement"
-                return
+                return "occupied"
             end
             waitFor("Confirming hotbar 1 supplied the placed unit", function() return consumed(source) end)
             return
@@ -8137,10 +8341,10 @@ local function teleportButtonTo(destination)
                 pause(CONFIG.General.WaitPoll)
             end
         end)
-        checkFlow() -- Stop/unload must escape the retry loop, including after recovery.
+        checkFlow() -- Stop/unload must escape the retry loop.
         if ok and moved then
             pause(CONFIG.Sell.TeleportDelay)
-            -- Keep destination validation separate from chest recovery movement.
+            -- Validate that the teleport reached the requested destination.
             local anchor
             if destination == "Base" then anchor = path(ownedPlot(), {"Chest", "ChestBase"})
             else anchor = workspace:FindFirstChild("SellStand") end
@@ -8151,12 +8355,7 @@ local function teleportButtonTo(destination)
             return
         end
         reportRetry(not ok and moved or "TeleportButton has not moved your character.")
-        flowStatus.Text = "TeleportButton unavailable/unresponsive; refreshing the UI through your chest..."
-        -- The failed baseline is out of scope before recovery moves the character.
-        -- Shared startup recovery opens/closes the chest and restores the starting position.
-        local recovered, message = pcall(recoverUnitPanelThroughChest, checkFlow, "Tutorial TeleportButton recovery")
-        checkFlow()
-        if not recovered then reportRetry(message) end
+        flowStatus.Text = "TeleportButton unavailable/unresponsive; retrying the teleport button..."
         pause(CONFIG.General.RetryInterval)
     end
 end
@@ -8308,25 +8507,17 @@ actions[7] = function()
         waitFor("Confirming skill tree closed", function() return not visible(ui("SkillTreeFullFrame")) end)
         pause(UI_TIMING.AfterClose)
     end
-    local function refreshUpgradesThroughChest()
-        useTutorialChest(false)
-    end
-    local needsChestRefresh = false
-    -- Retain the first request's receipt across UI reloads. Recovery must not
+
+    -- Retain the first request's receipt across retries. Retries must not
     -- submit additional purchases while waiting for the same Pips increase.
     local pendingPurchase
     while true do
         checkFlow()
         local ok, result = pcall(function()
-            if needsChestRefresh then
-                refreshUpgradesThroughChest()
-                needsChestRefresh = false
-            end
             if not visible(ui("SkillTreeFullFrame")) then
                 local upgrades = ui("LeftBar", "Content", "Container", "UpgradesButton")
                 if not upgrades or not visible(upgrades) then
-                    needsChestRefresh = true
-                    flowStatus.Text = "Upgrades button missing; reloading through the chest"
+                    flowStatus.Text = "Waiting for the Upgrades button..."
                     return false
                 end
                 pause(UI_TIMING.BeforeOpen)
@@ -8365,9 +8556,8 @@ actions[7] = function()
         if ok and result then return end
         if not ok then
             releaseInputs()
-            needsChestRefresh = true
             flowStatus.Text = "Stage 7 will retry: " .. tostring(result)
-            warn("[MineStageBrowser] Stage 7 recovery:", result)
+            warn("[MineStageBrowser] Stage 7 retry:", result)
         end
         pause(0.5)
     end
@@ -8380,21 +8570,47 @@ modules.tutorial = {
     end,
     cleanup = function()
         enabled, flowActive, running = false, false, false
+        tutorialStage, stageDeadline = nil, nil
         pendingConfirmation, confirmed = false, false
         clearMiningConnections()
         releaseInputs()
     end,
     run = function()
-        assert(not preferences.tutorialHidden, "Tutorial has already been completed.")
+        local tutorialGui = playerGui:FindFirstChild("MineTutorialGui")
+        if not (tutorialGui and tutorialGui:IsA("ScreenGui") and tutorialGui.Enabled) then
+            return "Tutorial skipped: MineTutorialGui is disabled or unavailable.", false
+        end
+        -- The live game tutorial takes priority over a saved completion flag.
+        preferences.tutorialHidden = false
+        minimizedActions.refreshTutorial()
         flowActive = true
-        for id = 0, 7 do
+        local id = 0
+        while id <= 7 do
+            tutorialStage = id
+            stageDeadline = os.clock() + CONFIG.General.TutorialStageTimeout
             checkFlow()
+            if id >= 1 and id <= 3 then
+                local plot = ownedPlot()
+                local holder = waitFor("Waiting for M1", function() return path(plot, {"Holders", "M1"}) end)
+                validatePlot(plot)
+                if tutorialM1Occupied(holder) then
+                    flowStatus.Text = "M1 already has a unit; continuing straight to upgrading"
+                    id = 6
+                    tutorialStage = id
+                    stageDeadline = os.clock() + CONFIG.General.TutorialStageTimeout
+                end
+            end
             flowStatus.Text = "Running tutorial Stage " .. id
-            actions[id]()
+            local result = actions[id]()
             checkFlow()
             if id ~= 1 and id ~= 4 then pause(0.3) end
+            if id == 3 and result == "occupied" then
+                id = 6
+            else
+                id += 1
+            end
         end
-        return "Tutorial stages 0–7 completed. Game settings were checked live."
+        return "Tutorial completed. Game settings were checked live.", true
     end,
 }
 end)()
@@ -8459,12 +8675,6 @@ local function guard(ctx)
     end
 end
 
-local function setStatus(ctx, message)
-    guard(ctx)
-    -- A background poll must not continually replace a preset's progress message.
-    if status[ctx.kind].Text ~= message then status[ctx.kind].Text = message end
-end
-
 local function log(message, level, ctx)
     if level == "DEBUG" and not CONFIG.VerboseLogs then return end
     if not CONFIG.ConsoleLogs and level ~= "ERROR" then return end
@@ -8485,6 +8695,15 @@ local function logRetry(ctx, key, message, level)
     if not ctx.logTimes[key] or now - ctx.logTimes[key] >= CONFIG.LogRepeatInterval then
         ctx.logTimes[key] = now
         log(message, level or "RETRY", ctx)
+    end
+end
+
+local function setStatus(ctx, message)
+    guard(ctx)
+    -- Keep UI updates immediate; mirror changed messages with per-message log throttling.
+    if status[ctx.kind].Text ~= message then
+        status[ctx.kind].Text = message
+        logRetry(ctx, "uiStatus:" .. message, "UI: " .. message, "INFO")
     end
 end
 
@@ -8527,6 +8746,18 @@ end
 
 
 local function releasePresetInput(ctx)
+    if ctx.clickMarkerGui then
+        ctx.clickMarkerGui:Destroy()
+        ctx.clickMarkerGui, ctx.clickMarkerBox = nil, nil
+    end
+    if ctx.virtualButtonDown then
+        ctx.virtualInput:SendMouseButton(ctx.virtualPoint, Enum.UserInputType.MouseButton1, false, 0)
+        ctx.virtualButtonDown = false
+    end
+    if ctx.focusedTyper then
+        if ctx.focusedTyper.Parent and ctx.focusedTyper:IsFocused() then ctx.focusedTyper:ReleaseFocus(false) end
+        ctx.focusedTyper = nil
+    end
     if ctx.mouseDown then
         local input = game:GetService("VirtualInputManager")
         input:SendMouseMoveEvent(0, 0, game)
@@ -8641,18 +8872,25 @@ local function tradePresetCards(scroll, preset)
     return cards
 end
 
-local function clickPresetTarget(ctx, target, rightInset, beforeClick)
+local function clickPresetTarget(ctx, target, horizontalRatio, beforeClick, allowHiddenTarget, screenPoint)
     guard(ctx)
-    assert(target and target:IsA("GuiObject") and visible(target), "Preset click target is hidden.")
+    local function targetReady()
+        return target and target:IsA("GuiObject") and (visible(target)
+            or allowHiddenTarget and target.Parent and visible(target.Parent))
+    end
+    if not targetReady() then return false end
     local position, size = target.AbsolutePosition, target.AbsoluteSize
-    assert(size.X > 1 and size.Y > 0, "Preset click target has no usable size.")
-    local insetX = rightInset and math.min(rightInset, size.X / 2) or size.X / 2
-    local x = math.floor(position.X + size.X - insetX)
+    if size.X <= 1 or size.Y <= 0 then return false end
+    local x = math.floor(position.X + size.X * (horizontalRatio or 0.5))
     local y = math.floor(position.Y + size.Y / 2)
-    local screenGui = target:FindFirstAncestorWhichIsA("ScreenGui")
-    if screenGui then
-        local inset = game:GetService("GuiService"):GetGuiInset()
-        x, y = x + inset.X, y + inset.Y
+    if screenPoint then
+        x, y = screenPoint.X, screenPoint.Y
+    else
+        local screenGui = target:FindFirstAncestorWhichIsA("ScreenGui")
+        if screenGui and not screenGui.IgnoreGuiInset then
+            local inset = game:GetService("GuiService"):GetGuiInset()
+            x, y = x + inset.X, y + inset.Y
+        end
     end
     local input = game:GetService("VirtualInputManager")
     local controls = gui
@@ -8664,8 +8902,7 @@ local function clickPresetTarget(ctx, target, rightInset, beforeClick)
         if controls then controls.Enabled = false end
         input:SendMouseMoveEvent(x, y, game)
         guard(ctx)
-        assert(visible(target), "Preset click target was hidden before clicking.")
-        assert(not beforeClick or beforeClick(), "Preset click target changed before clicking.")
+        if not targetReady() or (beforeClick and not beforeClick()) then return end
         input:SendMouseButtonEvent(x, y, 0, true, game, 0)
         pressed = true
         ctx.mouseDown = true
@@ -8688,7 +8925,9 @@ local function clickPresetTarget(ctx, target, rightInset, beforeClick)
     if not ok then error(err, 0) end
     if not released then error(releaseError, 0) end
     guard(ctx)
+    if not pressed then return false end
     log(target.Name .. ": mouse clicked at " .. tostring(x) .. ", " .. tostring(y) .. ".", "DEBUG", ctx)
+    return true
 end
 
 local function presetItemCount(text)
@@ -8716,37 +8955,269 @@ local function presetTargetAmount(itemName, bagAmount)
     return math.min(CONFIG.TradeMaxAmount, bagAmount)
 end
 
-local function selectedPresetAmount(ctx, picker, itemName, bagAmount, alreadyPlaced)
-    local wanted = presetTargetAmount(itemName, bagAmount)
-    local nextClick = 0
+local function presetPickerReady(ctx, picker)
+    return picker and picker.Visible
+end
+
+local function presetPickerSettled(ctx, picker)
+    if not presetPickerReady(ctx, picker) then ctx.pickerStability = nil; return false end
+    local position, absolutePosition, size = picker.Position, picker.AbsolutePosition, picker.AbsoluteSize
+    local state = ctx.pickerStability
+    if not state or state.picker ~= picker or state.position ~= position
+        or state.absolutePosition ~= absolutePosition or state.size ~= size then
+        ctx.pickerStability = {picker = picker, position = position, absolutePosition = absolutePosition,
+            size = size, since = os.clock()}
+        return false
+    end
+    return os.clock() - state.since >= CONFIG.TradeAddPoll
+end
+
+local function presetPickerAmount(picker)
+    local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
+    if value and (value:IsA("TextLabel") or value:IsA("TextButton") or value:IsA("TextBox")) then
+        local amount = presetItemCount(value.Text)
+        if amount then return amount end
+    end
+    local typer = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Typer"})
+    return typer and typer:IsA("TextBox") and presetItemCount(typer.PlaceholderText) or nil
+end
+
+local function showTradeClickMarker(ctx, point, clicked)
+    if not ctx.clickMarkerGui or not ctx.clickMarkerGui.Parent then
+        local overlay = Instance.new("ScreenGui")
+        overlay.Name = "TradeClickDebugMarker"
+        overlay.ResetOnSpawn = false
+        overlay.IgnoreGuiInset = true
+        overlay.DisplayOrder = 2147483647
+        overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        pcall(function()
+            overlay.ScreenInsets = Enum.ScreenInsets.None
+            overlay.ClipToDeviceSafeArea = false
+        end)
+        local box = Instance.new("Frame")
+        box.Name = "ClickPoint"
+        box.AnchorPoint = Vector2.new(0.5, 0.5)
+        box.Size = UDim2.fromOffset(12, 12)
+        box.BackgroundTransparency = 0.65
+        box.BorderSizePixel = 2
+        box.Active = false
+        box.Selectable = false
+        box.Parent = overlay
+        overlay.Parent = playerGui
+        ctx.clickMarkerGui, ctx.clickMarkerBox = overlay, box
+    end
+    local color = clicked and Color3.fromRGB(50, 255, 100) or Color3.fromRGB(255, 175, 30)
+    ctx.clickMarkerBox.Position = UDim2.fromOffset(point.X, point.Y)
+    ctx.clickMarkerBox.BackgroundColor3 = color
+    ctx.clickMarkerBox.BorderColor3 = color
+    ctx.clickMarkerGui.Enabled = true
+end
+
+local function clickTradeSliderRatio(ctx, virtualInput, picker, itemName, ratio)
+    guard(ctx)
+    if not presetPickerSettled(ctx, picker) then return false end
+    local pickerPosition, pickerAbsolutePosition = picker.Position, picker.AbsolutePosition
+    local function pickerStillStable()
+        return picker.Visible and ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker
+            and picker.Position == pickerPosition and picker.AbsolutePosition == pickerAbsolutePosition
+    end
+    local slider = path(picker, {"Content", "Amount", "Slider"})
+    if not slider or not slider:IsA("GuiObject") or not visible(slider) then
+        setStatus(ctx, "Waiting for visible Content.Amount.Slider...")
+        task.wait(CONFIG.TradeAddPoll)
+        return false
+    end
+    local position, size = slider.AbsolutePosition, slider.AbsoluteSize
+    if size.X <= 1 or size.Y <= 0 then
+        task.wait(CONFIG.TradeAddPoll)
+        return false
+    end
+    local function targetReady()
+        return pickerStillStable() and path(picker, {"Content", "Amount", "Slider"}) == slider and visible(slider)
+            and slider.AbsolutePosition == position and slider.AbsoluteSize == size
+    end
+    local function pointIsOnSlider(point)
+        for _, object in ipairs(playerGui:GetGuiObjectsAtPosition(point.X, point.Y)) do
+            if not object:IsDescendantOf(gui)
+                and not (ctx.clickMarkerGui and object:IsDescendantOf(ctx.clickMarkerGui)) and visible(object) then
+                if object == slider or object:IsDescendantOf(slider) then return true, object:GetFullName() end
+                if object:IsA("GuiButton") or object:IsA("TextBox") or object.Active then
+                    if not (slider:IsDescendantOf(object) and (object == picker or object:IsDescendantOf(picker))) then
+                        return false, "blocked by " .. object:GetFullName() .. " [" .. object.ClassName .. "]"
+                    end
+                end
+            end
+        end
+        return false, "Content.Amount.Slider is absent from hit-test at the calculated point"
+    end
+    -- GUI geometry/hit tests use coordinates below the core UI inset.
+    -- VirtualInput and the IgnoreGuiInset marker use physical screen coordinates.
+    local guiPoint = Vector2.new(position.X + size.X * ratio, position.Y + size.Y * 0.5)
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    local point = Vector2.new(math.round(guiPoint.X + inset.X), math.round(guiPoint.Y + inset.Y))
+    local hitPoint = Vector2.new(math.round(guiPoint.X), math.round(guiPoint.Y))
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize
+    local function screenMappingStable()
+        return game:GetService("GuiService"):GetGuiInset() == inset
+            and workspace.CurrentCamera == camera and (not camera or camera.ViewportSize == viewport)
+    end
+    showTradeClickMarker(ctx, point, false)
+    local geometry = "AbsolutePosition=" .. tostring(position) .. "; AbsoluteSize=" .. tostring(size)
+        .. "; Size=" .. tostring(slider.Size) .. "; Position=" .. tostring(slider.Position)
+        .. "; GUI hit-test point=" .. tostring(hitPoint) .. "; screen inset=" .. tostring(inset)
+        .. "; physical click/marker point=" .. tostring(point)
+    logRetry(ctx, "amountGeometry", geometry, "INFO")
+    local onSlider, receiver = pointIsOnSlider(hitPoint)
+    if not onSlider then
+        logRetry(ctx, "amountPointBlocked", geometry .. "; " .. tostring(receiver) .. "; no click sent.", "INFO")
+        task.wait(CONFIG.TradeAddPoll)
+        return false
+    end
+    local controlsEnabled = gui.Enabled
+    ctx.controlsEnabled = controlsEnabled
+    local clicked = false
+    local ok, err = pcall(function()
+        gui.Enabled = false
+        if ctx.clickMarkerGui then ctx.clickMarkerGui.Enabled = false end
+        virtualInput:SendMousePosition(point)
+        game:GetService("RunService").RenderStepped:Wait()
+        guard(ctx)
+        if not targetReady() or not screenMappingStable() or not presetPickerSettled(ctx, picker) then
+            logRetry(ctx, "amountMovedBeforeClick", "AmountPick, Slider, window size or inset changed before click; retrying.", "INFO")
+            return
+        end
+        local onSliderNow, actualReceiver = pointIsOnSlider(hitPoint)
+        if not onSliderNow then
+            logRetry(ctx, "amountBlockedBeforeClick", "Before click: " .. tostring(actualReceiver) .. "; no click sent.", "INFO")
+            return
+        end
+        log("VirtualInput click: screen point=" .. tostring(point) .. "; GUI point=" .. tostring(hitPoint)
+            .. "; receiver=" .. tostring(actualReceiver) .. ".", "INFO", ctx)
+        ctx.virtualInput, ctx.virtualPoint = virtualInput, point
+        virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, true, 0)
+        ctx.virtualButtonDown, clicked = true, true
+        task.wait(0.05)
+    end)
+    local released, releaseError = pcall(function()
+        if ctx.virtualButtonDown then
+            virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, false, 0)
+            ctx.virtualButtonDown = false
+        end
+    end)
+    if gui.Parent then gui.Enabled = controlsEnabled end
+    if ctx.clickMarkerGui and ctx.clickMarkerGui.Parent then ctx.clickMarkerGui.Enabled = true end
+    ctx.controlsEnabled = nil
+    if not ok then error(err, 0) end
+    if not released then error(releaseError, 0) end
+    guard(ctx)
+    if clicked then
+        showTradeClickMarker(ctx, point, true)
+        task.wait(CONFIG.TradeAddPoll)
+        guard(ctx)
+        logRetry(ctx, "sliderClick:" .. itemName .. ":" .. tostring(ratio), "Slider click for " .. itemName
+            .. " at " .. tostring(ratio * 100) .. "%; selected=" .. tostring(presetPickerAmount(picker) or "?") .. ".", "INFO")
+    end
+    return clicked
+end
+
+local function selectedPresetAmount(ctx, picker, itemName, wanted, alreadyPlaced, reopenPicker)
+    local created, virtualInput = pcall(function()
+        return game:GetService("UserInputService"):CreateVirtualInput()
+    end)
+    assert(created and virtualInput, "VirtualInput unavailable on this client: " .. tostring(virtualInput))
+    local requireMaximumClick = (ctx.presetKey or CONFIG.TradePreset):lower() == "for-daily"
+    local maximumClicked = not requireMaximumClick
+    local phase, amountMatchedSince, awaitingOffer, pendingUntil, nextAddAt = "try90", nil, false, 0, 0
     while true do
         guard(ctx)
-        local placedOrder = alreadyPlaced and alreadyPlaced()
+        -- Completion always comes from the actual offer, never from merely sending Add.
+        local placedOrder = alreadyPlaced()
         if placedOrder ~= nil then return wanted, placedOrder end
-        assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-            "Amount picker closed during the slider click; Add was not clicked.")
-        local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
-        local amount = value and value:IsA("TextLabel")
-            and presetItemCount(value.Text)
-        if amount == wanted then
-            task.wait(CONFIG.TradePresetItemDelay)
-            guard(ctx)
-            assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                "Amount picker closed before Add could be clicked.")
-            if path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"}) == value
-                and presetItemCount(value.Text) == wanted then return wanted end
+        if awaitingOffer then
+            local retryPicker = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+            local pickerVisible = presetPickerReady(ctx, retryPicker)
+            if pickerVisible and retryPicker == picker and presetPickerAmount(retryPicker) == wanted then
+                if os.clock() < nextAddAt then
+                    setStatus(ctx, "Checking Your Offer for " .. itemName .. " x" .. tostring(wanted)
+                        .. "; retrying Add while AmountPick stays Visible...")
+                    task.wait(CONFIG.TradeAddPoll)
+                    continue
+                end
+                awaitingOffer = false
+                logRetry(ctx, "visibleAddRetry:" .. itemName, "AmountPick is still Visible for " .. itemName
+                    .. "; no exact offer yet, retrying AddButton.", "INFO")
+            elseif not pickerVisible and os.clock() < pendingUntil then
+                -- A closed picker may have submitted successfully; allow the offer to arrive before reopening.
+                setStatus(ctx, "Checking Your Offer for " .. itemName .. " x" .. tostring(wanted) .. "...")
+                task.wait(CONFIG.TradeAddPoll)
+                continue
+            else
+                awaitingOffer, amountMatchedSince = false, nil
+                phase, maximumClicked = "forceReset10", not requireMaximumClick
+                logRetry(ctx, "offerRetry:" .. itemName, "No exact offer for " .. itemName .. " x" .. tostring(wanted)
+                    .. "; picker changed, amount is wrong or confirmation timed out. Retrying 10% then 90%.", "INFO")
+            end
         end
-        setStatus(ctx, "Setting " .. itemName .. ": " .. tostring(amount or "?") .. "/" .. tostring(wanted)
-            .. ". Retrying Track every 1s...")
-        local track = path(picker, {"Content", "Amount", "Slider", "Track", "Content"})
-        if track and track:IsA("GuiObject") and visible(track) and track.AbsoluteSize.X > 1
-            and os.clock() >= nextClick then
-            nextClick = os.clock() + CONFIG.TradeTrackRetry
-            clickPresetTarget(ctx, track, CONFIG.TradeTrackRightInset, function()
-                return ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker)
-                    and path(picker, {"Content", "Amount", "Slider", "Track", "Content"}) == track
-                    and visible(track)
-            end)
+        local current = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+        if not presetPickerReady(ctx, current) then
+            ctx.pickerStability = nil
+            setStatus(ctx, "Waiting for AmountPick for " .. itemName .. "; reopening the item if needed...")
+            picker, placedOrder = reopenPicker()
+            if placedOrder ~= nil then return wanted, placedOrder end
+            maximumClicked, amountMatchedSince = not requireMaximumClick, nil
+            task.wait(CONFIG.TradeAddPoll)
+            continue
+        end
+        if picker ~= current then
+            picker = current
+            maximumClicked, amountMatchedSince = not requireMaximumClick, nil
+        end
+        if not presetPickerSettled(ctx, picker) then
+            setStatus(ctx, "Waiting for AmountPick to stay stable for " .. tostring(CONFIG.TradeAddPoll) .. "s: " .. itemName .. "...")
+            task.wait(CONFIG.TradeAddPoll)
+            continue
+        end
+        local amount = presetPickerAmount(picker)
+        -- Complete a reset with a 90% click even if 10% briefly happens to show the target.
+        if amount ~= wanted or not maximumClicked or phase == "retry90" or phase == "forceReset10" then
+            amountMatchedSince = nil
+            local ratio = (phase == "reset10" or phase == "forceReset10") and 0.1 or 0.9
+            setStatus(ctx, "Setting " .. itemName .. ": " .. tostring(amount or "?") .. "/" .. tostring(wanted)
+                .. "; clicking Slider at " .. tostring(ratio * 100) .. "%...")
+            if clickTradeSliderRatio(ctx, virtualInput, picker, itemName, ratio) then
+                if ratio == 0.1 then
+                    phase, maximumClicked = "retry90", not requireMaximumClick
+                else
+                    phase, maximumClicked = "reset10", true
+                end
+                continue -- The click helper already waited for the selected amount to update.
+            end
+        else
+            -- Read the target on two separate polls before firing AddButton.
+            amountMatchedSince = amountMatchedSince or os.clock()
+            if os.clock() - amountMatchedSince < CONFIG.TradeAddPoll then
+                setStatus(ctx, "Verifying selected amount for " .. itemName .. ": " .. tostring(amount) .. "/" .. tostring(wanted) .. "...")
+                task.wait(CONFIG.TradeAddPoll)
+                continue
+            end
+            local add = path(picker, {"Content", "Buttons", "AddButton"})
+            if add and add:IsA("GuiButton") and visible(add) and add.Active then
+                setStatus(ctx, "Adding " .. itemName .. " x" .. tostring(wanted) .. "...")
+                if clickButton(ctx, add, false, function()
+                    return presetPickerSettled(ctx, picker)
+                        and ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker
+                        and maximumClicked and phase ~= "retry90" and presetPickerAmount(picker) == wanted
+                        and path(picker, {"Content", "Buttons", "AddButton"}) == add and visible(add) and add.Active
+                end) then
+                    awaitingOffer, pendingUntil, nextAddAt = true, os.clock() + CONFIG.TradeAddConfirmTimeout, os.clock() + CONFIG.TradePresetRetry
+                    logRetry(ctx, "addAttempt:" .. itemName, "Fired AddButton for " .. itemName .. " x" .. tostring(wanted)
+                        .. "; verifying the actual offer before proceeding.", "INFO")
+                    continue -- Start offer verification immediately; its pending loop controls polling.
+                end
+            else
+                setStatus(ctx, "Waiting for active AddButton for " .. itemName .. "...")
+            end
         end
         task.wait(CONFIG.TradeAddPoll)
     end
@@ -8799,21 +9270,34 @@ local function confirmPresetAdd(ctx, itemName, amount, before)
     end
 end
 
-local function dismissPresetPicker(ctx)
-    local deadline, nextClick = os.clock() + CONFIG.TradeAddConfirmTimeout, 0
+local function openPresetPicker(ctx, entry, bag, alreadyPlaced)
+    local nextCardClick = 0
     while true do
         guard(ctx)
+        local placedOrder = alreadyPlaced()
+        if placedOrder ~= nil then return nil, placedOrder end
         local picker = ctx.presetTradeFrame:FindFirstChild("AmountPick")
-        if not picker or not picker.Visible then return end
-        local scrim = ctx.presetTradeFrame:FindFirstChild("AmountScrim")
-        assert(scrim and scrim:IsA("GuiButton") and visible(scrim), "Cannot close the previous amount picker for a card retry.")
-        if os.clock() >= nextClick then
-            clickButton(ctx, scrim, false, function()
-                return ctx.presetTradeFrame:FindFirstChild("AmountScrim") == scrim and visible(picker) and visible(scrim)
-            end)
-            nextClick = os.clock() + CONFIG.TradeTrackRetry
+        if presetPickerReady(ctx, picker) then
+            if presetPickerSettled(ctx, picker) then return picker end
+            setStatus(ctx, "Waiting for AmountPick to stay stable for " .. tostring(CONFIG.TradeAddPoll) .. "s: " .. entry.itemName .. "...")
+            task.wait(CONFIG.TradeAddPoll)
+            continue
         end
-        assert(os.clock() < deadline, "The previous amount picker did not close; stop and retry the preset.")
+        ctx.pickerStability = nil
+        setStatus(ctx, "Waiting for AmountPick: " .. entry.itemName .. "; retrying the item if needed...")
+        if os.clock() >= nextCardClick then
+            local itemName = path(entry.object, {"Content", "ItemName"})
+            assert(entry.object.Parent == bag and itemName and itemName.Text:lower() == entry.itemName:lower(),
+                "Bag card changed while opening AmountPick for " .. entry.itemName .. ".")
+            clickButton(ctx, entry.object, false, function()
+                local current = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+                local currentName = path(entry.object, {"Content", "ItemName"})
+                return not presetPickerReady(ctx, current) and visible(bag) and visible(entry.object)
+                    and entry.object.Parent == bag and currentName
+                    and currentName.Text:lower() == entry.itemName:lower()
+            end)
+            nextCardClick = os.clock() + CONFIG.TradePresetRetry
+        end
         task.wait(CONFIG.TradeAddPoll)
     end
 end
@@ -8844,7 +9328,7 @@ local function runTradePreset(ctx)
     if #preset == 0 then
         return "Done: preset " .. presetKey .. " is empty. Fill in CONFIG[\"trade-preset\"] first."
     end
-    local bag = waitPreset(ctx, "Waiting for visible BagPane (checking every 1s)...", function()
+    local bag = waitPreset(ctx, "Waiting for visible BagPane (checking every " .. tostring(CONFIG.TradeBagPoll) .. "s)...", function()
         local pane = path(playerGui, {"MineGui", "TradeFrame", "ContentV2", "BagPane"})
         local scroll = path(pane, {"Body", "Bag", "Scroll"})
         return pane and pane:IsA("GuiObject") and visible(pane) and scroll and visible(scroll) and scroll
@@ -8883,6 +9367,15 @@ local function runTradePreset(ctx)
     local count, limit = 0, math.min(8, #cards)
     for index = 1, limit do
         local entry = cards[index]
+        -- A previous card's picker must finish closing before selecting a different card.
+        -- Observe it only; never click the overlay or force the picker closed.
+        while true do
+            guard(ctx)
+            local previous = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+            if not presetPickerReady(ctx, previous) then break end
+            setStatus(ctx, "Waiting for the previous AmountPick to close before " .. entry.itemName .. "...")
+            task.wait(CONFIG.TradeAddPoll)
+        end
         local bagAmount = presetBagAmount(entry)
         local wanted = indexPreset and 1 or presetTargetAmount(entry.itemName, bagAmount)
         -- Keep the baseline for this card across retries; delayed successes count once.
@@ -8893,7 +9386,6 @@ local function runTradePreset(ctx)
             placedOrder = findPresetOffer(ctx, entry.itemName, wanted, before)
             if placedOrder ~= nil then break end
             attempts = attempts + 1
-            dismissPresetPicker(ctx)
             waitPreset(ctx, "Waiting for BagPane before " .. entry.itemName .. "...", function()
                 local pane = path(ctx.presetTradeFrame, {"ContentV2", "BagPane"})
                 return pane and visible(pane) and visible(bag)
@@ -8903,63 +9395,39 @@ local function runTradePreset(ctx)
                 "Bag card changed while placing " .. entry.itemName .. ". Run the preset again.")
             setStatus(ctx, "Selecting " .. entry.itemName .. " (" .. tostring(index) .. "/" .. tostring(limit)
                 .. ", attempt " .. tostring(attempts) .. ")...")
-            assert(clickButton(ctx, entry.object, false, function()
-                local currentName = path(entry.object, {"Content", "ItemName"})
-                return entry.object.Parent == bag and currentName and currentName.Text:lower() == entry.itemName:lower()
-                    and visible(entry.object)
-            end), "Bag card could not be selected.")
-            -- Single-copy cards are added directly by the card click.
-            if bagAmount ~= 1 then
-                local picker = waitPreset(ctx, "Waiting for AmountPick: " .. entry.itemName .. "...", function()
-                    local current = ctx.presetTradeFrame:FindFirstChild("AmountPick")
-                    return current and current:IsA("GuiObject") and visible(current) and current
-                end)
-                local amount, lateOrder
-                if indexPreset then
-                    -- Keep the picker's default quantity; index never clicks Track.
-                    amount = waitPreset(ctx, "Waiting for index amount: " .. entry.itemName .. "...", function()
-                        assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                            "Amount picker closed before index Add could be clicked.")
-                        local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
-                        local current = value and value:IsA("TextLabel") and presetItemCount(value.Text)
-                        return current and current > 0 and current
-                    end, CONFIG.TradeAddConfirmTimeout)
-                    wanted = amount
-                else
-                    amount, lateOrder = selectedPresetAmount(ctx, picker, entry.itemName, bagAmount, function()
-                        return findPresetOffer(ctx, entry.itemName, wanted, before)
-                    end)
-                    if lateOrder ~= nil then placedOrder = lateOrder; break end
+            if bagAmount > 1 then
+                logChanged(ctx, "presetTarget:" .. entry.itemName, entry.itemName .. ": bag=" .. tostring(bagAmount)
+                    .. ", target=" .. tostring(wanted) .. ".", "INFO")
+                local function alreadyPlaced()
+                    return findPresetOffer(ctx, entry.itemName, wanted, before)
                 end
-                local add = waitPreset(ctx, "Waiting for AddButton: " .. entry.itemName .. "...", function()
-                    assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                        "Amount picker closed before AddButton could be clicked.")
-                    local current = path(picker, {"Content", "Buttons", "AddButton"})
-                    return current and current:IsA("GuiButton") and visible(current) and current.Active and current
-                end, CONFIG.TradeAddConfirmTimeout)
-                -- The offer may have arrived while a previous attempt was being reopened.
-                placedOrder = findPresetOffer(ctx, entry.itemName, amount, before)
-                if placedOrder ~= nil then break end
-                setStatus(ctx, "Adding " .. entry.itemName .. " (quantity " .. tostring(amount) .. ")...")
-                clickPresetTarget(ctx, add, nil, function()
-                    local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
-                    return ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker)
-                        and path(picker, {"Content", "Buttons", "AddButton"}) == add and visible(add) and add.Active
-                        and value and presetItemCount(value.Text) == amount
-                end)
+                local function reopenPicker()
+                    return openPresetPicker(ctx, entry, bag, alreadyPlaced)
+                end
+                local picker, placedWhileOpening = reopenPicker()
+                if placedWhileOpening ~= nil then placedOrder = placedWhileOpening; break end
+                -- Keep retrying this multi-count card until the exact offer quantity is confirmed.
+                local _, lateOrder = selectedPresetAmount(ctx, picker, entry.itemName, wanted, alreadyPlaced, reopenPicker)
+                if lateOrder ~= nil then placedOrder = lateOrder; break end
+            else
+                -- Single-copy cards are added directly by the card click.
+                assert(clickButton(ctx, entry.object, false, function()
+                    local currentName = path(entry.object, {"Content", "ItemName"})
+                    return entry.object.Parent == bag and currentName and currentName.Text:lower() == entry.itemName:lower()
+                        and visible(entry.object)
+                end), "Bag card could not be selected.")
             end
             placedOrder = confirmPresetAdd(ctx, entry.itemName, wanted, before)
             if placedOrder == nil then
                 setStatus(ctx, entry.itemName .. " x" .. tostring(wanted) .. " not found in Slots. Retrying the same card...")
-                logRetry(ctx, "presetRetry:" .. tostring(index), "No matching offer after Add; retrying " .. entry.itemName .. ".", "INFO")
-                task.wait(CONFIG.TradeTrackRetry)
+                logRetry(ctx, "presetRetry:" .. tostring(index), "No matching offer after amount entry; retrying " .. entry.itemName .. ".", "INFO")
+                task.wait(CONFIG.TradePresetRetry)
             end
         until placedOrder ~= nil
         if indexPreset then
             autoIndexHasOffers = true
             indexCycleReset = saveIndexPlacement(ctx, lastIndexUnit, entry.itemName) or indexCycleReset
         end
-        dismissPresetPicker(ctx)
         count = count + 1
         log("Preset " .. presetKey .. ": confirmed " .. entry.itemName .. " x" .. tostring(wanted)
             .. " in Your Offer at LayoutOrder " .. tostring(placedOrder) .. ".", "INFO", ctx)
@@ -9120,7 +9588,7 @@ local function startTrade(kind, callback, presetKey)
             autoIndexTradeReady = ok or ctx.cancelled == true
             if not ok and not ctx.cancelled then
                 resetIndexTrade()
-                autoIndexRetryAt = os.clock() + CONFIG.TradeTrackRetry
+                autoIndexRetryAt = os.clock() + CONFIG.TradePresetRetry
             end
         end
         if not alive then return end
@@ -9240,6 +9708,7 @@ end
 -- One main-run owner coordinates collection, movement, and every outgoing trade.
 local INDEX_MEETING = Vector3.new(-5954.041504, 503.696716, -6001.407227)
 local INDEX_RETURN_RADIUS, INDEX_PLAYER_RADIUS = 5, 25
+local INDEX_PLAYER_HEIGHT, INDEX_SCAN_TIMEOUT, INDEX_SCAN_POLL = 25, 8, 0.15
 
 local function indexTradeVisible(name)
     local frame = path(playerGui, {"MineGui", name})
@@ -9321,6 +9790,84 @@ local function indexPause(ctx, seconds)
     guard(ctx)
     pause(seconds)
     guard(ctx)
+end
+
+local function validIndexRecipient(peer)
+    return peer ~= nil and peer ~= player and peer.UserId ~= player.UserId and peer.Parent == Players
+end
+
+local function indexPeerRoot(peer)
+    if not validIndexRecipient(peer) then return nil end
+    local character = peer.Character
+    if not character or not character:IsDescendantOf(workspace) then return nil end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.Health <= 0 then return nil end
+    for _, name in ipairs({"HumanoidRootPart", "UpperTorso", "Torso", "Head"}) do
+        local root = character:FindFirstChild(name)
+        if root and root:IsA("BasePart") and root:IsDescendantOf(character) then return root end
+    end
+    local root = character.PrimaryPart
+    if root and root:IsA("BasePart") and root:IsDescendantOf(character) then return root end
+    return nil
+end
+
+local function chooseIndexRecipient(ctx)
+    local scanSince, candidateId, nextMoveAt = nil, nil, 0
+    while true do
+        checkAlive()
+        guard(ctx)
+        local now = os.clock()
+        local holderRoot = indexRoot(player)
+        if not holderRoot or not holderRoot:IsA("BasePart") or not holderRoot:IsDescendantOf(workspace) then
+            scanSince, candidateId = nil, nil
+            setStatus(ctx, "Waiting for your character before checking meeting-point players...")
+        elseif (holderRoot.Position - INDEX_MEETING).Magnitude > INDEX_RETURN_RADIUS then
+            scanSince, candidateId = nil, nil
+            if now >= nextMoveAt then
+                indexTeleport(holderRoot, CFrame.new(INDEX_MEETING))
+                nextMoveAt = now + 1
+            end
+            setStatus(ctx, "Returning to the meeting point before checking nearby players...")
+        else
+            if not scanSince then scanSince = now end
+            local peers, unavailable, outside, nearest, nearestDistance, nearestHeight = {}, 0, 0, nil, math.huge, 0
+            for _, peer in ipairs(Players:GetPlayers()) do
+                if validIndexRecipient(peer) then
+                    local root = indexPeerRoot(peer)
+                    if root then
+                        local delta = root.Position - INDEX_MEETING
+                        local distance, height = Vector2.new(delta.X, delta.Z).Magnitude, math.abs(delta.Y)
+                        if distance <= INDEX_PLAYER_RADIUS and height <= INDEX_PLAYER_HEIGHT then
+                            table.insert(peers, peer)
+                        else
+                            outside = outside + 1
+                            if distance < nearestDistance then
+                                nearest, nearestDistance, nearestHeight = peer.Name, distance, height
+                            end
+                        end
+                    else
+                        unavailable = unavailable + 1
+                    end
+                end
+            end
+            table.sort(peers, function(a, b) return a.UserId < b.UserId end)
+            local candidate = peers[1]
+            -- Observe a live, eligible recipient twice; never choose the holder, even through a different instance.
+            if candidate and candidate.UserId == candidateId and now - scanSince >= INDEX_SCAN_POLL then
+                return candidate
+            end
+            candidateId = candidate and candidate.UserId or nil
+            if now - scanSince >= INDEX_SCAN_TIMEOUT then return nil end
+            setStatus(ctx, "Checking meeting-point players every 0.15s; allowing up to 8s for characters to load...")
+            if not candidate then
+                local detail = nearest and string.format(" Nearest outside: %s, horizontal %.1f, height %.1f studs.",
+                    nearest, nearestDistance, nearestHeight) or ""
+                logRetry(ctx, "meetingPlayers", "No eligible recipient yet: " .. tostring(unavailable)
+                    .. " characters unavailable, " .. tostring(outside) .. " outside the meeting area; holder excluded." .. detail, "INFO")
+            end
+        end
+        indexPause(ctx, INDEX_SCAN_POLL)
+    end
 end
 
 local function collectIndexUnits(ctx, preset)
@@ -9416,7 +9963,10 @@ local function requestIndexTrade(ctx)
     while true do
         checkAlive()
         guard(ctx)
-        assert(Players:GetPlayerByUserId(ctx.recipientUserId), "Chosen player " .. ctx.recipientName .. " left; sequence ended.")
+        assert(ctx.recipientUserId ~= player.UserId, "Cannot send an index trade to the current holder.")
+        local recipient = Players:GetPlayerByUserId(ctx.recipientUserId)
+        assert(validIndexRecipient(recipient) and recipient.Name == ctx.recipientName,
+            "Chosen player " .. ctx.recipientName .. " left or changed; sequence ended.")
         local shown, tradeFrame = indexTradeVisible("TradeFrame")
         if shown then
             assert(ctx.requestSent, "A trade opened before requesting the chosen player; sequence stopped.")
@@ -9437,8 +9987,10 @@ local function requestIndexTrade(ctx)
                         local target = content and content:IsA("GuiButton") and content or tradeButton
                         if target and visible(target) then
                             ctx.requestSent = clickButton(ctx, target, false, function()
-                                return not indexTrading() and name.Text:lower() == ctx.recipientName:lower()
-                                    and visible(target)
+                                return validIndexRecipient(recipient) and recipient.UserId == ctx.recipientUserId
+                                    and Players:GetPlayerByUserId(ctx.recipientUserId) == recipient
+                                    and recipient.Name == ctx.recipientName and not indexTrading()
+                                    and name.Text:lower() == recipient.Name:lower() and visible(target)
                             end) or ctx.requestSent
                         end
                         break
@@ -9470,20 +10022,20 @@ modules.autoIndexUnits = {
         setIndexTradeEnabled("accept", false)
         assert(savePreferences(), "Could not save Auto Accept Trade OFF.")
         while indexTrading() do indexPause(ctx, 0.1) end
+        ctx.phase = "choosing"
+        -- Choose while still at the meeting point; leaving first can stream other characters out.
+        local recipient = chooseIndexRecipient(ctx)
+        if recipient then
+            assert(validIndexRecipient(recipient), "Index recipient is no longer available or is the holder.")
+            ctx.recipientName, ctx.recipientUserId = recipient.Name, recipient.UserId
+            logInfo("Auto index units", "Saved recipient: " .. ctx.recipientName .. " (" .. tostring(ctx.recipientUserId) .. "); holder excluded.")
+        end
         ctx.phase = "returning"
         returnIndexToPlot(ctx)
-        local peers = {}
-        for _, peer in ipairs(Players:GetPlayers()) do
-            local root = peer ~= player and indexRoot(peer)
-            if root and (root.Position - INDEX_MEETING).Magnitude <= INDEX_PLAYER_RADIUS then table.insert(peers, peer) end
-        end
-        table.sort(peers, function(a, b) return a.UserId < b.UserId end)
-        if #peers == 0 then
+        if not recipient then
             ctx.complete = true
-            return "Ended: no other players within 25 studs of the meeting point. Auto Accept Trade ON."
+            return "Ended: no other loaded players within 25 horizontal / 25 vertical studs after 8s. Auto Accept Trade ON."
         end
-        ctx.recipientName, ctx.recipientUserId = peers[1].Name, peers[1].UserId
-        logInfo("Auto index units", "Saved recipient: " .. ctx.recipientName .. " (" .. tostring(ctx.recipientUserId) .. ").")
         -- A new recipient needs a fresh full index cycle, independent of an older cache.
         local previous = preferences.indexPlacedUnits
         preferences.indexPlacedUnits = {}
@@ -11006,7 +11558,7 @@ end
 -- Master locks other action controls; tabs, guides, logs, refresh, and window controls remain usable.
 do
     local saved = {}
-    for _, control in ipairs({minimizedMaster, pages.master.run, title, close, minimize, stop}) do
+    for _, control in ipairs({minimizedMaster, pages.master.run, pages.tutorial.run, title, close, minimize, stop}) do
         runScope.masterAllowed[control] = true
     end
     minimizedActions.setMasterLocked = function(locked)
@@ -11059,7 +11611,7 @@ local function setControls(running)
         page.run.Text = page.runText
     end
     if running and activeRun then runPage(activeRun).run.Text = "Running..." end
-    local tutorialRunning = running and activeRun == "tutorial"
+    local tutorialRunning = running and (activeRun == "tutorial" or (activeRun == "master" and activeStage == "tutorial"))
     pages.tutorial.run.Active = not running or tutorialRunning
     pages.tutorial.run.AutoButtonColor = not running or tutorialRunning
     pages.tutorial.run.Text = tutorialRunning and "Stop tutorial" or pages.tutorial.runText
@@ -11388,6 +11940,7 @@ end}
 local function runStage(id, cacheZoneOnly)
     checkAlive()
     activeStage = id
+    if id == "tutorial" and activeRun == "master" then setControls(true) end
     local page = runPage(id)
     page.status.TextColor3 = colors.muted
     page.status.Text = "Preparing " .. page.name .. "..."
@@ -11396,12 +11949,12 @@ local function runStage(id, cacheZoneOnly)
         setMasterStageState(id, "Running", colors.accent)
         pages.master.status.Text = page.name .. ": preparing..."
     end
-    local result
+    local result, tutorialCompleted
     if cacheZoneOnly then
         assert(id == "upgrades", "Zone/Density scans belong to the Upgrades step.")
         result = modules.upgrades.cacheCurrentZone()
     else
-        result = modules[id].run()
+        result, tutorialCompleted = modules[id].run()
     end
     checkAlive()
     releaseInputs()
@@ -11418,7 +11971,7 @@ local function runStage(id, cacheZoneOnly)
         if id == "sell" then closeGamePanel("SellFrame") end
         if id ~= "cycleEnd" then pause(CONFIG.Flow.StageDelay) end
     end
-    return result
+    return result, tutorialCompleted
 end
 
 startRun = function(id)
@@ -11472,7 +12025,7 @@ startRun = function(id)
     worker = task.defer(function()
         runScope.threads[coroutine.running()] = token
         if not actionIsCurrent(token) then return end
-        local ok, result = pcall(function()
+        local ok, result, tutorialCompleted = pcall(function()
             if id == "master" then
                 modules.masterFly.start()
                 local cycle = 0
@@ -11485,6 +12038,18 @@ startRun = function(id)
                     cycleZoneId, cycleZoneName, cycleDensityLevel, cycleZoneReady, cycleBestEquipped = nil, nil, nil, false, false
                     resetStageRows()
                     local cycleOK, cycleError = pcall(function()
+                        if cycle == 1 then
+                            -- Auto Tutorial owns its GUI check and skips itself when disabled.
+                            local tutorialOK, tutorialResult = pcall(runStage, "tutorial")
+                            modules.tutorial.cleanup()
+                            checkAlive()
+                            activeStage = nil
+                            setControls(true)
+                            if not tutorialOK then
+                                activeStage = "tutorial"
+                                error(tutorialResult, 0)
+                            end
+                        end
                         pages.master.status.Text = "Cycle " .. cycle .. ": reading the current zone..."
                         local zoneId = getCycleZone()
                         syncUnitSequenceZone(zoneId)
@@ -11573,10 +12138,10 @@ startRun = function(id)
                 end
                 return "Master OFF."
             end
-            local result = runStage(id)
+            local result, tutorialCompleted = runStage(id)
 
             if id == "upgrades" then modules.upgrades.selectZones() end
-            return result
+            return result, tutorialCompleted
         end)
         if not actionIsCurrent(token) then return end
         releaseInputs()
@@ -11599,6 +12164,10 @@ startRun = function(id)
             end
         end
         resetRun()
+        -- Start Master only after a successful tutorial and its cleanup have finished.
+        if ok and id == "tutorial" and tutorialCompleted and alive and gui.Parent and not busy then
+            startRun("master")
+        end
     end)
 end
 
