@@ -224,12 +224,10 @@ local CONFIG = {
                "Violet Berserker"
             } },
         },
-        TradeBagPoll = 1,
-        TradePresetItemDelay = 0.05, -- Between cards and around the Track click.
-        TradeTrackClickRatio = 0.9, -- Click 90% across the Track width from its left edge.
-        TradeTrackResetRatio = 0.1, -- Reset at 10% before retrying if the amount does not match.
-        TradeTrackRetry = 1, TradeMaxAmount = 999,
-        TradeAddConfirmTimeout = 5, TradeAddPoll = 0.1,
+        TradeBagPoll = 0.15,
+        TradePresetItemDelay = 0.05, -- Between preset cards.
+        TradePresetRetry = 0.3, TradeMaxAmount = 999,
+        TradeAddConfirmTimeout = 5, TradeAddPoll = 0.15,
         ConsoleLogs = true, VerboseLogs = false, LogRepeatInterval = 5,
         TradePoll = 0.5, TradeAcceptReadyPoll = 1, TradeClickInterval = 1, DefaultClickEvent = "MouseButton1Click",
     },
@@ -8677,12 +8675,6 @@ local function guard(ctx)
     end
 end
 
-local function setStatus(ctx, message)
-    guard(ctx)
-    -- A background poll must not continually replace a preset's progress message.
-    if status[ctx.kind].Text ~= message then status[ctx.kind].Text = message end
-end
-
 local function log(message, level, ctx)
     if level == "DEBUG" and not CONFIG.VerboseLogs then return end
     if not CONFIG.ConsoleLogs and level ~= "ERROR" then return end
@@ -8703,6 +8695,15 @@ local function logRetry(ctx, key, message, level)
     if not ctx.logTimes[key] or now - ctx.logTimes[key] >= CONFIG.LogRepeatInterval then
         ctx.logTimes[key] = now
         log(message, level or "RETRY", ctx)
+    end
+end
+
+local function setStatus(ctx, message)
+    guard(ctx)
+    -- Keep UI updates immediate; mirror changed messages with per-message log throttling.
+    if status[ctx.kind].Text ~= message then
+        status[ctx.kind].Text = message
+        logRetry(ctx, "uiStatus:" .. message, "UI: " .. message, "INFO")
     end
 end
 
@@ -8745,9 +8746,17 @@ end
 
 
 local function releasePresetInput(ctx)
-    if ctx.enterDown then
-        game:GetService("VirtualInputManager"):SendKeyEvent(false, Enum.KeyCode.Return, false, game)
-        ctx.enterDown = false
+    if ctx.clickMarkerGui then
+        ctx.clickMarkerGui:Destroy()
+        ctx.clickMarkerGui, ctx.clickMarkerBox = nil, nil
+    end
+    if ctx.virtualButtonDown then
+        ctx.virtualInput:SendMouseButton(ctx.virtualPoint, Enum.UserInputType.MouseButton1, false, 0)
+        ctx.virtualButtonDown = false
+    end
+    if ctx.focusedTyper then
+        if ctx.focusedTyper.Parent and ctx.focusedTyper:IsFocused() then ctx.focusedTyper:ReleaseFocus(false) end
+        ctx.focusedTyper = nil
     end
     if ctx.mouseDown then
         local input = game:GetService("VirtualInputManager")
@@ -8863,17 +8872,25 @@ local function tradePresetCards(scroll, preset)
     return cards
 end
 
-local function clickPresetTarget(ctx, target, horizontalRatio, beforeClick)
+local function clickPresetTarget(ctx, target, horizontalRatio, beforeClick, allowHiddenTarget, screenPoint)
     guard(ctx)
-    assert(target and target:IsA("GuiObject") and visible(target), "Preset click target is hidden.")
+    local function targetReady()
+        return target and target:IsA("GuiObject") and (visible(target)
+            or allowHiddenTarget and target.Parent and visible(target.Parent))
+    end
+    if not targetReady() then return false end
     local position, size = target.AbsolutePosition, target.AbsoluteSize
-    assert(size.X > 1 and size.Y > 0, "Preset click target has no usable size.")
+    if size.X <= 1 or size.Y <= 0 then return false end
     local x = math.floor(position.X + size.X * (horizontalRatio or 0.5))
     local y = math.floor(position.Y + size.Y / 2)
-    local screenGui = target:FindFirstAncestorWhichIsA("ScreenGui")
-    if screenGui and not screenGui.IgnoreGuiInset then
-        local inset = game:GetService("GuiService"):GetGuiInset()
-        x, y = x + inset.X, y + inset.Y
+    if screenPoint then
+        x, y = screenPoint.X, screenPoint.Y
+    else
+        local screenGui = target:FindFirstAncestorWhichIsA("ScreenGui")
+        if screenGui and not screenGui.IgnoreGuiInset then
+            local inset = game:GetService("GuiService"):GetGuiInset()
+            x, y = x + inset.X, y + inset.Y
+        end
     end
     local input = game:GetService("VirtualInputManager")
     local controls = gui
@@ -8885,8 +8902,7 @@ local function clickPresetTarget(ctx, target, horizontalRatio, beforeClick)
         if controls then controls.Enabled = false end
         input:SendMouseMoveEvent(x, y, game)
         guard(ctx)
-        assert(visible(target), "Preset click target was hidden before clicking.")
-        assert(not beforeClick or beforeClick(), "Preset click target changed before clicking.")
+        if not targetReady() or (beforeClick and not beforeClick()) then return end
         input:SendMouseButtonEvent(x, y, 0, true, game, 0)
         pressed = true
         ctx.mouseDown = true
@@ -8909,26 +8925,9 @@ local function clickPresetTarget(ctx, target, horizontalRatio, beforeClick)
     if not ok then error(err, 0) end
     if not released then error(releaseError, 0) end
     guard(ctx)
+    if not pressed then return false end
     log(target.Name .. ": mouse clicked at " .. tostring(x) .. ", " .. tostring(y) .. ".", "DEBUG", ctx)
-end
-
-local function pressPresetEnter(ctx, beforePress)
-    guard(ctx)
-    assert(not beforePress or beforePress(), "Amount picker or quantity changed before Enter.")
-    local input = game:GetService("VirtualInputManager")
-    local ok, err = pcall(function()
-        ctx.enterDown = true
-        input:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
-        task.wait(0.05)
-    end)
-    -- Always release Enter, including when Stop or an input error interrupts the press.
-    local released, releaseError = pcall(function()
-        input:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
-        ctx.enterDown = false
-    end)
-    if not ok then error(err, 0) end
-    if not released then error(releaseError, 0) end
-    guard(ctx)
+    return true
 end
 
 local function presetItemCount(text)
@@ -8956,43 +8955,255 @@ local function presetTargetAmount(itemName, bagAmount)
     return math.min(CONFIG.TradeMaxAmount, bagAmount)
 end
 
-local function selectedPresetAmount(ctx, picker, itemName, bagAmount, alreadyPlaced)
-    local wanted = presetTargetAmount(itemName, bagAmount)
-    local nextClick, resetTrack = 0, false
+local function presetPickerReady(ctx, picker)
+    return picker and picker.Visible
+end
+
+local function presetPickerSettled(ctx, picker)
+    if not presetPickerReady(ctx, picker) then ctx.pickerStability = nil; return false end
+    local position, absolutePosition, size = picker.Position, picker.AbsolutePosition, picker.AbsoluteSize
+    local state = ctx.pickerStability
+    if not state or state.picker ~= picker or state.position ~= position
+        or state.absolutePosition ~= absolutePosition or state.size ~= size then
+        ctx.pickerStability = {picker = picker, position = position, absolutePosition = absolutePosition,
+            size = size, since = os.clock()}
+        return false
+    end
+    return os.clock() - state.since >= CONFIG.TradeAddPoll
+end
+
+local function presetPickerAmount(picker)
+    local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
+    if value and (value:IsA("TextLabel") or value:IsA("TextButton") or value:IsA("TextBox")) then
+        local amount = presetItemCount(value.Text)
+        if amount then return amount end
+    end
+    local typer = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Typer"})
+    return typer and typer:IsA("TextBox") and presetItemCount(typer.PlaceholderText) or nil
+end
+
+local function showTradeClickMarker(ctx, point, clicked)
+    if not ctx.clickMarkerGui or not ctx.clickMarkerGui.Parent then
+        local overlay = Instance.new("ScreenGui")
+        overlay.Name = "TradeClickDebugMarker"
+        overlay.ResetOnSpawn = false
+        overlay.IgnoreGuiInset = true
+        overlay.DisplayOrder = 2147483647
+        overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        pcall(function()
+            overlay.ScreenInsets = Enum.ScreenInsets.None
+            overlay.ClipToDeviceSafeArea = false
+        end)
+        local box = Instance.new("Frame")
+        box.Name = "ClickPoint"
+        box.AnchorPoint = Vector2.new(0.5, 0.5)
+        box.Size = UDim2.fromOffset(12, 12)
+        box.BackgroundTransparency = 0.65
+        box.BorderSizePixel = 2
+        box.Active = false
+        box.Selectable = false
+        box.Parent = overlay
+        overlay.Parent = playerGui
+        ctx.clickMarkerGui, ctx.clickMarkerBox = overlay, box
+    end
+    local color = clicked and Color3.fromRGB(50, 255, 100) or Color3.fromRGB(255, 175, 30)
+    ctx.clickMarkerBox.Position = UDim2.fromOffset(point.X, point.Y)
+    ctx.clickMarkerBox.BackgroundColor3 = color
+    ctx.clickMarkerBox.BorderColor3 = color
+    ctx.clickMarkerGui.Enabled = true
+end
+
+local function clickTradeSliderRatio(ctx, virtualInput, picker, itemName, ratio)
+    guard(ctx)
+    if not presetPickerSettled(ctx, picker) then return false end
+    local pickerPosition, pickerAbsolutePosition = picker.Position, picker.AbsolutePosition
+    local function pickerStillStable()
+        return picker.Visible and ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker
+            and picker.Position == pickerPosition and picker.AbsolutePosition == pickerAbsolutePosition
+    end
+    local slider = path(picker, {"Content", "Amount", "Slider"})
+    if not slider or not slider:IsA("GuiObject") or not visible(slider) then
+        setStatus(ctx, "Waiting for visible Content.Amount.Slider...")
+        task.wait(CONFIG.TradeAddPoll)
+        return false
+    end
+    local position, size = slider.AbsolutePosition, slider.AbsoluteSize
+    if size.X <= 1 or size.Y <= 0 then
+        task.wait(CONFIG.TradeAddPoll)
+        return false
+    end
+    local function targetReady()
+        return pickerStillStable() and path(picker, {"Content", "Amount", "Slider"}) == slider and visible(slider)
+            and slider.AbsolutePosition == position and slider.AbsoluteSize == size
+    end
+    local function pointIsOnSlider(point)
+        for _, object in ipairs(playerGui:GetGuiObjectsAtPosition(point.X, point.Y)) do
+            if not object:IsDescendantOf(gui)
+                and not (ctx.clickMarkerGui and object:IsDescendantOf(ctx.clickMarkerGui)) and visible(object) then
+                if object == slider or object:IsDescendantOf(slider) then return true, object:GetFullName() end
+                if object:IsA("GuiButton") or object:IsA("TextBox") or object.Active then
+                    if not (slider:IsDescendantOf(object) and (object == picker or object:IsDescendantOf(picker))) then
+                        return false, "blocked by " .. object:GetFullName() .. " [" .. object.ClassName .. "]"
+                    end
+                end
+            end
+        end
+        return false, "Content.Amount.Slider is absent from hit-test at the calculated point"
+    end
+    -- GUI geometry/hit tests use coordinates below the core UI inset.
+    -- VirtualInput and the IgnoreGuiInset marker use physical screen coordinates.
+    local guiPoint = Vector2.new(position.X + size.X * ratio, position.Y + size.Y * 0.5)
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    local point = Vector2.new(math.round(guiPoint.X + inset.X), math.round(guiPoint.Y + inset.Y))
+    local hitPoint = Vector2.new(math.round(guiPoint.X), math.round(guiPoint.Y))
+    local camera = workspace.CurrentCamera
+    local viewport = camera and camera.ViewportSize
+    local function screenMappingStable()
+        return game:GetService("GuiService"):GetGuiInset() == inset
+            and workspace.CurrentCamera == camera and (not camera or camera.ViewportSize == viewport)
+    end
+    showTradeClickMarker(ctx, point, false)
+    local geometry = "AbsolutePosition=" .. tostring(position) .. "; AbsoluteSize=" .. tostring(size)
+        .. "; Size=" .. tostring(slider.Size) .. "; Position=" .. tostring(slider.Position)
+        .. "; GUI hit-test point=" .. tostring(hitPoint) .. "; screen inset=" .. tostring(inset)
+        .. "; physical click/marker point=" .. tostring(point)
+    logRetry(ctx, "amountGeometry", geometry, "INFO")
+    local onSlider, receiver = pointIsOnSlider(hitPoint)
+    if not onSlider then
+        logRetry(ctx, "amountPointBlocked", geometry .. "; " .. tostring(receiver) .. "; no click sent.", "INFO")
+        task.wait(CONFIG.TradeAddPoll)
+        return false
+    end
+    local controlsEnabled = gui.Enabled
+    ctx.controlsEnabled = controlsEnabled
+    local clicked = false
+    local ok, err = pcall(function()
+        gui.Enabled = false
+        if ctx.clickMarkerGui then ctx.clickMarkerGui.Enabled = false end
+        virtualInput:SendMousePosition(point)
+        game:GetService("RunService").RenderStepped:Wait()
+        guard(ctx)
+        if not targetReady() or not screenMappingStable() or not presetPickerSettled(ctx, picker) then
+            logRetry(ctx, "amountMovedBeforeClick", "AmountPick, Slider, window size or inset changed before click; retrying.", "INFO")
+            return
+        end
+        local onSliderNow, actualReceiver = pointIsOnSlider(hitPoint)
+        if not onSliderNow then
+            logRetry(ctx, "amountBlockedBeforeClick", "Before click: " .. tostring(actualReceiver) .. "; no click sent.", "INFO")
+            return
+        end
+        log("VirtualInput click: screen point=" .. tostring(point) .. "; GUI point=" .. tostring(hitPoint)
+            .. "; receiver=" .. tostring(actualReceiver) .. ".", "INFO", ctx)
+        ctx.virtualInput, ctx.virtualPoint = virtualInput, point
+        virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, true, 0)
+        ctx.virtualButtonDown, clicked = true, true
+        task.wait(0.05)
+    end)
+    local released, releaseError = pcall(function()
+        if ctx.virtualButtonDown then
+            virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, false, 0)
+            ctx.virtualButtonDown = false
+        end
+    end)
+    if gui.Parent then gui.Enabled = controlsEnabled end
+    if ctx.clickMarkerGui and ctx.clickMarkerGui.Parent then ctx.clickMarkerGui.Enabled = true end
+    ctx.controlsEnabled = nil
+    if not ok then error(err, 0) end
+    if not released then error(releaseError, 0) end
+    guard(ctx)
+    if clicked then
+        showTradeClickMarker(ctx, point, true)
+        task.wait(CONFIG.TradeAddPoll)
+        guard(ctx)
+        logRetry(ctx, "sliderClick:" .. itemName .. ":" .. tostring(ratio), "Slider click for " .. itemName
+            .. " at " .. tostring(ratio * 100) .. "%; selected=" .. tostring(presetPickerAmount(picker) or "?") .. ".", "INFO")
+    end
+    return clicked
+end
+
+local function selectedPresetAmount(ctx, picker, itemName, wanted, alreadyPlaced, reopenPicker)
+    local created, virtualInput = pcall(function()
+        return game:GetService("UserInputService"):CreateVirtualInput()
+    end)
+    assert(created and virtualInput, "VirtualInput unavailable on this client: " .. tostring(virtualInput))
+    local requireMaximumClick = (ctx.presetKey or CONFIG.TradePreset):lower() == "for-daily"
+    local maximumClicked = not requireMaximumClick
+    local phase, amountMatchedSince, awaitingOffer, pendingUntil = "try90", nil, false, 0
     while true do
         guard(ctx)
-        local placedOrder = alreadyPlaced and alreadyPlaced()
+        -- Completion always comes from the actual offer, never from merely sending Add.
+        local placedOrder = alreadyPlaced()
         if placedOrder ~= nil then return wanted, placedOrder end
-        assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-            "Amount picker closed during the slider click; quantity was not confirmed.")
-        local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
-        local amount = value and value:IsA("TextLabel")
-            and presetItemCount(value.Text)
-        if amount == wanted then
-            task.wait(CONFIG.TradePresetItemDelay)
-            guard(ctx)
-            assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                "Amount picker closed before the quantity could be confirmed.")
-            if path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"}) == value
-                and presetItemCount(value.Text) == wanted then return wanted end
+        if awaitingOffer then
+            if os.clock() < pendingUntil then
+                setStatus(ctx, "Checking Your Offer for " .. itemName .. " x" .. tostring(wanted) .. "...")
+                task.wait(CONFIG.TradeAddPoll)
+                continue
+            end
+            awaitingOffer, amountMatchedSince = false, nil
+            phase, maximumClicked = "forceReset10", not requireMaximumClick
+            logRetry(ctx, "offerRetry:" .. itemName, "No exact offer for " .. itemName .. " x" .. tostring(wanted)
+                .. " after Add; retrying 10% then 90%.", "INFO")
         end
-        setStatus(ctx, "Setting " .. itemName .. ": " .. tostring(amount or "?") .. "/" .. tostring(wanted)
-            .. (resetTrack and ". Resetting Track at " or ". Clicking Track at ")
-            .. tostring((resetTrack and CONFIG.TradeTrackResetRatio or CONFIG.TradeTrackClickRatio) * 100)
-            .. "%; waiting for target amount before Knob and Enter...")
-        local track = path(picker, {"Content", "Amount", "Slider", "Track"})
-        if track and track:IsA("GuiObject") and visible(track) and track.AbsoluteSize.X > 1
-            and os.clock() >= nextClick then
-            local ratio = resetTrack and CONFIG.TradeTrackResetRatio or CONFIG.TradeTrackClickRatio
-            clickPresetTarget(ctx, track, ratio, function()
-                return ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker)
-                    and path(picker, {"Content", "Amount", "Slider", "Track"}) == track
-                    and visible(track)
-            end)
-            -- Give the 90% click time to reach the target; reset briefly before trying it again.
-            nextClick = os.clock() + (resetTrack and CONFIG.TradePresetItemDelay or CONFIG.TradeTrackRetry)
-            resetTrack = not resetTrack
-            guard(ctx)
+        local current = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+        if not presetPickerReady(ctx, current) then
+            ctx.pickerStability = nil
+            setStatus(ctx, "Waiting for AmountPick for " .. itemName .. "; reopening the item if needed...")
+            picker, placedOrder = reopenPicker()
+            if placedOrder ~= nil then return wanted, placedOrder end
+            maximumClicked, amountMatchedSince = not requireMaximumClick, nil
+            task.wait(CONFIG.TradeAddPoll)
+            continue
+        end
+        if picker ~= current then
+            picker = current
+            maximumClicked, amountMatchedSince = not requireMaximumClick, nil
+        end
+        if not presetPickerSettled(ctx, picker) then
+            setStatus(ctx, "Waiting for AmountPick to stay stable for " .. tostring(CONFIG.TradeAddPoll) .. "s: " .. itemName .. "...")
+            task.wait(CONFIG.TradeAddPoll)
+            continue
+        end
+        local amount = presetPickerAmount(picker)
+        -- Complete a reset with a 90% click even if 10% briefly happens to show the target.
+        if amount ~= wanted or not maximumClicked or phase == "retry90" or phase == "forceReset10" then
+            amountMatchedSince = nil
+            local ratio = (phase == "reset10" or phase == "forceReset10") and 0.1 or 0.9
+            setStatus(ctx, "Setting " .. itemName .. ": " .. tostring(amount or "?") .. "/" .. tostring(wanted)
+                .. "; clicking Slider at " .. tostring(ratio * 100) .. "%...")
+            if clickTradeSliderRatio(ctx, virtualInput, picker, itemName, ratio) then
+                if ratio == 0.1 then
+                    phase, maximumClicked = "retry90", not requireMaximumClick
+                else
+                    phase, maximumClicked = "reset10", true
+                end
+                continue -- The click helper already waited for the selected amount to update.
+            end
+        else
+            -- Read the target on two separate polls before firing AddButton.
+            amountMatchedSince = amountMatchedSince or os.clock()
+            if os.clock() - amountMatchedSince < CONFIG.TradeAddPoll then
+                setStatus(ctx, "Verifying selected amount for " .. itemName .. ": " .. tostring(amount) .. "/" .. tostring(wanted) .. "...")
+                task.wait(CONFIG.TradeAddPoll)
+                continue
+            end
+            local add = path(picker, {"Content", "Buttons", "AddButton"})
+            if add and add:IsA("GuiButton") and visible(add) and add.Active then
+                setStatus(ctx, "Adding " .. itemName .. " x" .. tostring(wanted) .. "...")
+                if clickButton(ctx, add, false, function()
+                    return presetPickerSettled(ctx, picker)
+                        and ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker
+                        and maximumClicked and phase ~= "retry90" and presetPickerAmount(picker) == wanted
+                        and path(picker, {"Content", "Buttons", "AddButton"}) == add and visible(add) and add.Active
+                end) then
+                    awaitingOffer, pendingUntil = true, os.clock() + CONFIG.TradeAddConfirmTimeout
+                    logRetry(ctx, "addAttempt:" .. itemName, "Fired AddButton for " .. itemName .. " x" .. tostring(wanted)
+                        .. "; verifying the actual offer before proceeding.", "INFO")
+                    continue -- Start offer verification immediately; its pending loop controls polling.
+                end
+            else
+                setStatus(ctx, "Waiting for active AddButton for " .. itemName .. "...")
+            end
         end
         task.wait(CONFIG.TradeAddPoll)
     end
@@ -9045,21 +9256,34 @@ local function confirmPresetAdd(ctx, itemName, amount, before)
     end
 end
 
-local function dismissPresetPicker(ctx)
-    local deadline, nextClick = os.clock() + CONFIG.TradeAddConfirmTimeout, 0
+local function openPresetPicker(ctx, entry, bag, alreadyPlaced)
+    local nextCardClick = 0
     while true do
         guard(ctx)
+        local placedOrder = alreadyPlaced()
+        if placedOrder ~= nil then return nil, placedOrder end
         local picker = ctx.presetTradeFrame:FindFirstChild("AmountPick")
-        if not picker or not picker.Visible then return end
-        local scrim = ctx.presetTradeFrame:FindFirstChild("AmountScrim")
-        assert(scrim and scrim:IsA("GuiButton") and visible(scrim), "Cannot close the previous amount picker for a card retry.")
-        if os.clock() >= nextClick then
-            clickButton(ctx, scrim, false, function()
-                return ctx.presetTradeFrame:FindFirstChild("AmountScrim") == scrim and visible(picker) and visible(scrim)
-            end)
-            nextClick = os.clock() + CONFIG.TradeTrackRetry
+        if presetPickerReady(ctx, picker) then
+            if presetPickerSettled(ctx, picker) then return picker end
+            setStatus(ctx, "Waiting for AmountPick to stay stable for " .. tostring(CONFIG.TradeAddPoll) .. "s: " .. entry.itemName .. "...")
+            task.wait(CONFIG.TradeAddPoll)
+            continue
         end
-        assert(os.clock() < deadline, "The previous amount picker did not close; stop and retry the preset.")
+        ctx.pickerStability = nil
+        setStatus(ctx, "Waiting for AmountPick: " .. entry.itemName .. "; retrying the item if needed...")
+        if os.clock() >= nextCardClick then
+            local itemName = path(entry.object, {"Content", "ItemName"})
+            assert(entry.object.Parent == bag and itemName and itemName.Text:lower() == entry.itemName:lower(),
+                "Bag card changed while opening AmountPick for " .. entry.itemName .. ".")
+            clickButton(ctx, entry.object, false, function()
+                local current = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+                local currentName = path(entry.object, {"Content", "ItemName"})
+                return not presetPickerReady(ctx, current) and visible(bag) and visible(entry.object)
+                    and entry.object.Parent == bag and currentName
+                    and currentName.Text:lower() == entry.itemName:lower()
+            end)
+            nextCardClick = os.clock() + CONFIG.TradePresetRetry
+        end
         task.wait(CONFIG.TradeAddPoll)
     end
 end
@@ -9090,7 +9314,7 @@ local function runTradePreset(ctx)
     if #preset == 0 then
         return "Done: preset " .. presetKey .. " is empty. Fill in CONFIG[\"trade-preset\"] first."
     end
-    local bag = waitPreset(ctx, "Waiting for visible BagPane (checking every 1s)...", function()
+    local bag = waitPreset(ctx, "Waiting for visible BagPane (checking every " .. tostring(CONFIG.TradeBagPoll) .. "s)...", function()
         local pane = path(playerGui, {"MineGui", "TradeFrame", "ContentV2", "BagPane"})
         local scroll = path(pane, {"Body", "Bag", "Scroll"})
         return pane and pane:IsA("GuiObject") and visible(pane) and scroll and visible(scroll) and scroll
@@ -9129,6 +9353,15 @@ local function runTradePreset(ctx)
     local count, limit = 0, math.min(8, #cards)
     for index = 1, limit do
         local entry = cards[index]
+        -- A previous card's picker must finish closing before selecting a different card.
+        -- Observe it only; never click the overlay or force the picker closed.
+        while true do
+            guard(ctx)
+            local previous = ctx.presetTradeFrame:FindFirstChild("AmountPick")
+            if not presetPickerReady(ctx, previous) then break end
+            setStatus(ctx, "Waiting for the previous AmountPick to close before " .. entry.itemName .. "...")
+            task.wait(CONFIG.TradeAddPoll)
+        end
         local bagAmount = presetBagAmount(entry)
         local wanted = indexPreset and 1 or presetTargetAmount(entry.itemName, bagAmount)
         -- Keep the baseline for this card across retries; delayed successes count once.
@@ -9139,7 +9372,6 @@ local function runTradePreset(ctx)
             placedOrder = findPresetOffer(ctx, entry.itemName, wanted, before)
             if placedOrder ~= nil then break end
             attempts = attempts + 1
-            dismissPresetPicker(ctx)
             waitPreset(ctx, "Waiting for BagPane before " .. entry.itemName .. "...", function()
                 local pane = path(ctx.presetTradeFrame, {"ContentV2", "BagPane"})
                 return pane and visible(pane) and visible(bag)
@@ -9149,66 +9381,39 @@ local function runTradePreset(ctx)
                 "Bag card changed while placing " .. entry.itemName .. ". Run the preset again.")
             setStatus(ctx, "Selecting " .. entry.itemName .. " (" .. tostring(index) .. "/" .. tostring(limit)
                 .. ", attempt " .. tostring(attempts) .. ")...")
-            assert(clickButton(ctx, entry.object, false, function()
-                local currentName = path(entry.object, {"Content", "ItemName"})
-                return entry.object.Parent == bag and currentName and currentName.Text:lower() == entry.itemName:lower()
-                    and visible(entry.object)
-            end), "Bag card could not be selected.")
-            -- Single-copy cards are added directly by the card click.
-            if bagAmount ~= 1 then
-                local picker = waitPreset(ctx, "Waiting for AmountPick: " .. entry.itemName .. "...", function()
-                    local current = ctx.presetTradeFrame:FindFirstChild("AmountPick")
-                    return current and current:IsA("GuiObject") and visible(current) and current
-                end)
-                local amount, lateOrder
-                if indexPreset then
-                    -- Keep the picker's default quantity; index never clicks Track.
-                    amount = waitPreset(ctx, "Waiting for index amount: " .. entry.itemName .. "...", function()
-                        assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                            "Amount picker closed before the index quantity could be confirmed.")
-                        local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
-                        local current = value and value:IsA("TextLabel") and presetItemCount(value.Text)
-                        return current and current > 0 and current
-                    end, CONFIG.TradeAddConfirmTimeout)
-                    wanted = amount
-                else
-                    amount, lateOrder = selectedPresetAmount(ctx, picker, entry.itemName, bagAmount, function()
-                        return findPresetOffer(ctx, entry.itemName, wanted, before)
-                    end)
-                    if lateOrder ~= nil then placedOrder = lateOrder; break end
+            if bagAmount > 1 then
+                logChanged(ctx, "presetTarget:" .. entry.itemName, entry.itemName .. ": bag=" .. tostring(bagAmount)
+                    .. ", target=" .. tostring(wanted) .. ".", "INFO")
+                local function alreadyPlaced()
+                    return findPresetOffer(ctx, entry.itemName, wanted, before)
                 end
-                local knob = waitPreset(ctx, "Waiting for amount Knob: " .. entry.itemName .. "...", function()
-                    assert(ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker),
-                        "Amount picker closed before Knob could be clicked.")
-                    local current = path(picker, {"Content", "Amount", "Slider", "Knob"})
-                    return current and current:IsA("GuiObject") and visible(current) and current
-                end, CONFIG.TradeAddConfirmTimeout)
-                -- The offer may have arrived while a previous attempt was being reopened.
-                placedOrder = findPresetOffer(ctx, entry.itemName, amount, before)
-                if placedOrder ~= nil then break end
-                local function amountStillConfirmed()
-                    local value = path(picker, {"Content", "Amount", "Slider", "Knob", "Row", "Value"})
-                    return ctx.presetTradeFrame:FindFirstChild("AmountPick") == picker and visible(picker)
-                        and path(picker, {"Content", "Amount", "Slider", "Knob"}) == knob and visible(knob)
-                        and value and presetItemCount(value.Text) == amount
+                local function reopenPicker()
+                    return openPresetPicker(ctx, entry, bag, alreadyPlaced)
                 end
-                setStatus(ctx, "Confirming " .. entry.itemName .. " (quantity " .. tostring(amount) .. "): Knob then Enter...")
-                clickPresetTarget(ctx, knob, nil, amountStillConfirmed)
-                task.wait(CONFIG.TradePresetItemDelay)
-                pressPresetEnter(ctx, amountStillConfirmed)
+                local picker, placedWhileOpening = reopenPicker()
+                if placedWhileOpening ~= nil then placedOrder = placedWhileOpening; break end
+                -- Keep retrying this multi-count card until the exact offer quantity is confirmed.
+                local _, lateOrder = selectedPresetAmount(ctx, picker, entry.itemName, wanted, alreadyPlaced, reopenPicker)
+                if lateOrder ~= nil then placedOrder = lateOrder; break end
+            else
+                -- Single-copy cards are added directly by the card click.
+                assert(clickButton(ctx, entry.object, false, function()
+                    local currentName = path(entry.object, {"Content", "ItemName"})
+                    return entry.object.Parent == bag and currentName and currentName.Text:lower() == entry.itemName:lower()
+                        and visible(entry.object)
+                end), "Bag card could not be selected.")
             end
             placedOrder = confirmPresetAdd(ctx, entry.itemName, wanted, before)
             if placedOrder == nil then
                 setStatus(ctx, entry.itemName .. " x" .. tostring(wanted) .. " not found in Slots. Retrying the same card...")
-                logRetry(ctx, "presetRetry:" .. tostring(index), "No matching offer after Enter; retrying " .. entry.itemName .. ".", "INFO")
-                task.wait(CONFIG.TradeTrackRetry)
+                logRetry(ctx, "presetRetry:" .. tostring(index), "No matching offer after amount entry; retrying " .. entry.itemName .. ".", "INFO")
+                task.wait(CONFIG.TradePresetRetry)
             end
         until placedOrder ~= nil
         if indexPreset then
             autoIndexHasOffers = true
             indexCycleReset = saveIndexPlacement(ctx, lastIndexUnit, entry.itemName) or indexCycleReset
         end
-        dismissPresetPicker(ctx)
         count = count + 1
         log("Preset " .. presetKey .. ": confirmed " .. entry.itemName .. " x" .. tostring(wanted)
             .. " in Your Offer at LayoutOrder " .. tostring(placedOrder) .. ".", "INFO", ctx)
@@ -9369,7 +9574,7 @@ local function startTrade(kind, callback, presetKey)
             autoIndexTradeReady = ok or ctx.cancelled == true
             if not ok and not ctx.cancelled then
                 resetIndexTrade()
-                autoIndexRetryAt = os.clock() + CONFIG.TradeTrackRetry
+                autoIndexRetryAt = os.clock() + CONFIG.TradePresetRetry
             end
         end
         if not alive then return end
