@@ -9785,7 +9785,7 @@ local function cleanupIndexSequence()
     returnIndexToPlot(ctx, true)
     indexSequence, contexts.autoIndexUnits = nil, nil
     setIndexTradeEnabled("accept", true)
-    setIndexTradeEnabled("ready", ctx.previousReady)
+    setIndexTradeEnabled("ready", ctx.complete == true or ctx.previousReady == true)
     if not savePreferences() then logError("Auto index units", "Could not save restored trade toggles.") end
     status.autoIndexUnits.Text = previousStatus
 end
@@ -10054,7 +10054,7 @@ modules.autoIndexUnits = {
         returnIndexToPlot(ctx)
         if not recipient then
             ctx.complete = true
-            return string.format("Ended: no other loaded players within %g horizontal / %g vertical studs after %gs. Auto Accept Trade ON.",
+            return string.format("Ended: no other loaded players within %g horizontal / %g vertical studs after %gs. Auto Accept Trade and Auto Ready Trade ON.",
                 INDEX_PLAYER_RADIUS, INDEX_PLAYER_HEIGHT, INDEX_SCAN_TIMEOUT)
         end
         -- A new recipient needs a fresh full index cycle, independent of an older cache.
@@ -10095,7 +10095,7 @@ modules.autoIndexUnits = {
             firstTrade = not indexQueueCached and not ctx.cycleComplete
         until ctx.cycleComplete and not indexQueueCached
         ctx.complete = true
-        return "Index queue empty for " .. ctx.recipientName .. ". Auto Accept Trade ON."
+        return "Index queue empty for " .. ctx.recipientName .. ". Auto Accept Trade and Auto Ready Trade ON."
     end,
     setBusy = function(running)
         local own = running and activeRun == "autoIndexUnits"
