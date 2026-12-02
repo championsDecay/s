@@ -9707,8 +9707,9 @@ for _, key in ipairs(keys) do
 end
 -- One main-run owner coordinates collection, movement, and every outgoing trade.
 local INDEX_MEETING = Vector3.new(-5954.041504, 503.696716, -6001.407227)
-local INDEX_RETURN_RADIUS, INDEX_PLAYER_RADIUS = 5, 25
-local INDEX_PLAYER_HEIGHT, INDEX_SCAN_TIMEOUT, INDEX_SCAN_POLL = 25, 8, 0.15
+local INDEX_RETURN_RADIUS, INDEX_PLAYER_RADIUS = 5, 40
+local INDEX_PLAYER_HEIGHT, INDEX_SCAN_TIMEOUT, INDEX_SCAN_POLL = 35, 8, 0.15
+local INDEX_MEETING_TOLERANCE, INDEX_POSITION_INTERVAL = 10, 3
 
 local function indexTradeVisible(name)
     local frame = path(playerGui, {"MineGui", name})
@@ -9785,11 +9786,34 @@ local function cleanupIndexSequence()
     status.autoIndexUnits.Text = previousStatus
 end
 
+local function maintainIndexMeeting(ctx)
+    -- Only clients still collecting units stay here; outgoing holders must be free to return to their plot.
+    if ctx.phase ~= "collecting" then return nil end
+    local now = os.clock()
+    if now < (ctx.nextMeetingPositionCheck or 0) then return nil end
+    local firstCheck = ctx.nextMeetingPositionCheck == nil
+    ctx.nextMeetingPositionCheck = now + INDEX_POSITION_INTERVAL
+    local root = indexRoot(player)
+    if not root or not root:IsA("BasePart") or not root:IsDescendantOf(workspace) then
+        ctx.meetingRoot = nil
+        logRetry(ctx, "meetingCharacter", "Waiting for your character; meeting position rechecked every 3s.", "INFO")
+        return nil
+    end
+    local distance = (root.Position - INDEX_MEETING).Magnitude
+    if firstCheck or root ~= ctx.meetingRoot or distance > INDEX_MEETING_TOLERANCE then
+        indexTeleport(root, CFrame.new(INDEX_MEETING))
+        logRetry(ctx, "meetingReturn", "Teleported back to the index meeting point; position rechecked every 3s.", "INFO")
+    end
+    ctx.meetingRoot = root
+end
+
 local function indexPause(ctx, seconds)
     checkAlive()
     guard(ctx)
+    maintainIndexMeeting(ctx)
     pause(seconds)
     guard(ctx)
+    maintainIndexMeeting(ctx)
 end
 
 local function validIndexRecipient(peer)
@@ -9821,11 +9845,11 @@ local function chooseIndexRecipient(ctx)
         if not holderRoot or not holderRoot:IsA("BasePart") or not holderRoot:IsDescendantOf(workspace) then
             scanSince, candidateId = nil, nil
             setStatus(ctx, "Waiting for your character before checking meeting-point players...")
-        elseif (holderRoot.Position - INDEX_MEETING).Magnitude > INDEX_RETURN_RADIUS then
+        elseif (holderRoot.Position - INDEX_MEETING).Magnitude > INDEX_MEETING_TOLERANCE then
             scanSince, candidateId = nil, nil
             if now >= nextMoveAt then
                 indexTeleport(holderRoot, CFrame.new(INDEX_MEETING))
-                nextMoveAt = now + 1
+                nextMoveAt = now + INDEX_POSITION_INTERVAL
             end
             setStatus(ctx, "Returning to the meeting point before checking nearby players...")
         else
@@ -9871,20 +9895,12 @@ local function chooseIndexRecipient(ctx)
 end
 
 local function collectIndexUnits(ctx, preset)
-    local nextPositionCheck, nextScan, inventoryReady = 0, 0, false
+    local nextScan, inventoryReady = 0, false
     while true do
         checkAlive()
         guard(ctx)
+        maintainIndexMeeting(ctx)
         local now = os.clock()
-        if now >= nextPositionCheck then
-            local root = indexRoot(player)
-            if root then
-                if nextPositionCheck == 0 or (root.Position - INDEX_MEETING).Magnitude > INDEX_RETURN_RADIUS then
-                    indexTeleport(root, CFrame.new(INDEX_MEETING))
-                end
-                nextPositionCheck = now + 3
-            end
-        end
         if indexTrading() then
             inventoryReady = false
             setStatus(ctx, "Collecting index units: waiting for trading to close before checking inventory.")
@@ -10034,7 +10050,8 @@ modules.autoIndexUnits = {
         returnIndexToPlot(ctx)
         if not recipient then
             ctx.complete = true
-            return "Ended: no other loaded players within 25 horizontal / 25 vertical studs after 8s. Auto Accept Trade ON."
+            return string.format("Ended: no other loaded players within %g horizontal / %g vertical studs after %gs. Auto Accept Trade ON.",
+                INDEX_PLAYER_RADIUS, INDEX_PLAYER_HEIGHT, INDEX_SCAN_TIMEOUT)
         end
         -- A new recipient needs a fresh full index cycle, independent of an older cache.
         local previous = preferences.indexPlacedUnits
