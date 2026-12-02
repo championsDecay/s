@@ -3047,6 +3047,10 @@ local function makeKeepTree(plots, plot)
     for _, names in ipairs(WORLD_KEEP) do keepPath(workspace, names) end
     for _, names in ipairs(PLOT_KEEP) do keepPath(plot, names) end
     keep(player.Character, true)
+    -- Preserve Workspace entries matching every current player username.
+    for _, owner in ipairs(Players:GetPlayers()) do
+        keep(workspace:FindFirstChild(owner.Name), true)
+    end
     keep(workspace.CurrentCamera, true)
     -- Keeping only the prompt is insufficient: deleting its part/model would
     -- destroy the prompt too. keep() also protects every ancestor up to Workspace.
