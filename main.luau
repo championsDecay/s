@@ -196,7 +196,7 @@ local CONFIG = {
         TradePreset = "Preset-1",
         ["trade-preset"] = {
             -- Dropdown order follows this list; move whole entries to reorder.
-            { Name = "for-daily", Items = {"Gems", "Summon Scroll", "Enchanted Dice", "Violet Berserker", "Space Overlord", "Blue Flame Fighter", "Pirate King", "Marked Rival", "Prospector's Bottle II", "Mutation Luck Potion III", "Haste Potion II", "Unearth Elixir II", "Summon Luck Potion", "Regrowth Potion", "Haste Potion" } },
+            { Name = "for-daily", Items = {"Gems", "Summon Scroll", "Enchanted Dice", "Prospector's Bottle II", "Mutation Luck Potion III", "Haste Potion II", "Unearth Elixir II", "Summon Luck Potion", "Regrowth Potion", "Haste Potion" } },
             { Name = "index", Items = {
                "Ignis Crimson",
                "King Biku",
@@ -564,7 +564,23 @@ local CONFIG = {
                 RequiredUnitCount = 8,
                 Names = {"Twin Sword Samurai", "Sand Warlord", "Kid Fusion", "Tea Party Queen", "Clown Emperor", "Cat Burglar", "Space Overlord", "Violet Berserker", "Blue Flame Fighter"},
                 
-            }
+            },
+            Z16 = {
+                DisplayName = "Glasslake",
+                MaxLevelCap = 200,
+                DamageBatchSize = 200, -- Damage upgrades per unit before reselecting.
+                RequiredMutations = {
+                    Platinum = 0,
+                    Rainbow = 0,
+                    Frozen = 0,
+                    Inferno = 0,
+                    Nightmare = 0,
+                    Unreal = 8,
+                },
+                RequiredUnitCount = 8,
+                Names = {"Fiery Habanero", "Hat and Clogs", "Hunter Chairman"},
+                
+            },
         },
         ActionTimeout = math.huge,
         TeleportDelay = 0.15,
