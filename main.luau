@@ -11116,6 +11116,142 @@ local function mailboxBadgeRewards(ctx)
     return list, rewards
 end
 
+local function rewardScrollAxis(current, start, size, windowStart, windowSize, canvasSize, enabled)
+    if not enabled or windowSize <= 0 then return current end
+    local padding = math.min(6, windowSize * 0.1)
+    local center = start + size * 0.5
+    if size + padding * 2 <= windowSize then
+        if start >= windowStart + padding and start + size <= windowStart + windowSize - padding then return current end
+    else
+        if center >= windowStart + padding and center <= windowStart + windowSize - padding then return current end
+    end
+    return math.clamp(current + center - windowStart - windowSize * 0.5, 0, math.max(0, canvasSize - windowSize))
+end
+
+local function revealRewardCard(ctx, reward, beforeClick)
+    local ancestor = reward.Parent
+    -- Scroll from the innermost container outward, allowing layout to update after each move.
+    while ancestor and ancestor ~= playerGui do
+        guard(ctx)
+        if not visible(reward) or (beforeClick and not beforeClick()) then return false end
+        if ancestor:IsA("ScrollingFrame") then
+            local window = ancestor.AbsoluteWindowSize
+            if window.X <= 0 or window.Y <= 0 then return false end
+            local position, size = reward.AbsolutePosition, reward.AbsoluteSize
+            local origin, canvas, current = ancestor.AbsolutePosition, ancestor.AbsoluteCanvasSize, ancestor.CanvasPosition
+            local direction = ancestor.ScrollingDirection
+            local x = rewardScrollAxis(current.X, position.X, size.X, origin.X, window.X, canvas.X,
+                direction == Enum.ScrollingDirection.X or direction == Enum.ScrollingDirection.XY)
+            local y = rewardScrollAxis(current.Y, position.Y, size.Y, origin.Y, window.Y, canvas.Y,
+                direction == Enum.ScrollingDirection.Y or direction == Enum.ScrollingDirection.XY)
+            if math.abs(x - current.X) > 0.5 or math.abs(y - current.Y) > 0.5 then
+                ancestor.CanvasPosition = Vector2.new(x, y)
+                pause(0.15)
+                guard(ctx)
+            end
+        end
+        ancestor = ancestor.Parent
+    end
+    return visible(reward) and (not beforeClick or beforeClick())
+end
+
+local function rewardSignalTarget(reward)
+    if reward:IsA("GuiButton") then return reward end
+    local position, size = reward.AbsolutePosition, reward.AbsoluteSize
+    if size.X <= 0 or size.Y <= 0 then return nil end
+    local center = position + size * 0.5
+    local target, bestDepth, ambiguous = nil, math.huge, false
+    for _, child in ipairs(reward:GetDescendants()) do
+        if child:IsA("GuiButton") and visible(child) then
+            local point, bounds = child.AbsolutePosition, child.AbsoluteSize
+            -- Only a button covering the card can represent the card's claim handler; skip small inner controls.
+            if bounds.X >= size.X * 0.5 and bounds.Y >= size.Y * 0.5
+                and center.X >= point.X and center.Y >= point.Y
+                and center.X <= point.X + bounds.X and center.Y <= point.Y + bounds.Y then
+                local depth, ancestor = 0, child
+                while ancestor and ancestor ~= reward do
+                    depth = depth + 1
+                    ancestor = ancestor.Parent
+                end
+                if ancestor == reward then
+                    if depth < bestDepth then
+                        target, bestDepth, ambiguous = child, depth, false
+                    elseif depth == bestDepth then
+                        ambiguous = true
+                    end
+                end
+            end
+        end
+    end
+    if ambiguous then return nil end
+    return target
+end
+
+local function clickRewardCardMouse(ctx, reward, beforeClick)
+    guard(ctx)
+    if not visible(reward) or (beforeClick and not beforeClick()) then return false end
+    if not revealRewardCard(ctx, reward, beforeClick) then return false end
+    -- Reward frames claim on a real card click; do not guess among their nested buttons.
+    local position, size = reward.AbsolutePosition, reward.AbsoluteSize
+    if size.X <= 0 or size.Y <= 0 then return false end
+    local guiPoint = position + size * 0.5
+    local inset = game:GetService("GuiService"):GetGuiInset()
+    local point = Vector2.new(math.round(guiPoint.X + inset.X), math.round(guiPoint.Y + inset.Y))
+    local receiver
+    for _, object in ipairs(playerGui:GetGuiObjectsAtPosition(math.round(guiPoint.X), math.round(guiPoint.Y))) do
+        if visible(object) and (object.Active or object:IsA("GuiButton") or object:IsA("ScrollingFrame")) then
+            receiver = object
+            break
+        end
+    end
+    if not receiver or (receiver ~= reward and not receiver:IsDescendantOf(reward)) then
+        logRetry(ctx, "mailRewardBlocked:" .. reward.Name, "Reward card click blocked: " .. reward:GetFullName()
+            .. "; receiver=" .. (receiver and receiver:GetFullName() or "none"), "INFO")
+        return false
+    end
+    guard(ctx)
+    if not visible(reward) or reward.AbsolutePosition ~= position or reward.AbsoluteSize ~= size
+        or game:GetService("GuiService"):GetGuiInset() ~= inset or (beforeClick and not beforeClick()) then return false end
+    local sent = false
+    local ok, message = pcall(function()
+        VIM:SendMouseMoveEvent(point.X, point.Y, game)
+        mouseHeld = point
+        VIM:SendMouseButtonEvent(point.X, point.Y, 0, true, game, 0)
+        pause(0.05)
+        guard(ctx)
+        sent = true
+    end)
+    -- Normal errors and Stop both release the mouse through the existing input cleanup.
+    if mouseHeld == point then
+        VIM:SendMouseButtonEvent(point.X, point.Y, 0, false, game, 0)
+        mouseHeld = nil
+    end
+    if not ok then error(message, 0) end
+    if sent then logChanged(ctx, "mailRewardClick:" .. reward:GetFullName(), "Clicked reward card itself: " .. reward:GetFullName(), "INFO") end
+    return sent
+end
+
+local function clickRewardCard(ctx, reward, beforeClick)
+    guard(ctx)
+    if not visible(reward) or (beforeClick and not beforeClick()) then return false end
+    -- Signal the card's own button first; off-screen cards do not need scrolling for this attempt.
+    local target = rewardSignalTarget(reward)
+    local signaled = false
+    if target then
+        signaled = clickButton(ctx, target, false, function()
+            return (target == reward or target:IsDescendantOf(reward)) and visible(reward)
+                and visible(target) and (not beforeClick or beforeClick())
+        end)
+        if signaled then
+            pause(0.15)
+            guard(ctx)
+            if not visible(reward) or (beforeClick and not beforeClick()) then return true end
+        end
+    end
+    -- A still-visible claim badge falls back to the verified card coordinate; outer loops keep confirming the badge.
+    return clickRewardCardMouse(ctx, reward, beforeClick) or signaled
+end
+
 local function claimMail(ctx, mail)
     setStatus("Opening mail: " .. mail.Name .. "...")
     if not clickButton(ctx, mail, false, function() return mailIsClaimable(ctx, mail) end) then
@@ -11167,7 +11303,7 @@ local function claimMail(ctx, mail)
                     local reward = entry.object
                     if reward.Parent == list and visible(reward) and mailboxRewardHasBadge(reward)
                         and os.clock() >= (nextClick[reward] or 0) then
-                        local didClick = clickButton(ctx, reward, false, function()
+                        local didClick = clickRewardCard(ctx, reward, function()
                             return path(ctx.mailboxFrame, {"Detail", "Rewards", "List"}) == list
                                 and reward.Parent == list and visible(reward) and mailboxRewardHasBadge(reward)
                         end)
@@ -11303,7 +11439,7 @@ local function indexSnapshot(ctx, categoryName)
         if not cards or not visible(cards) then return nil end
         local tierRewards = {}
         for _, reward in ipairs(cards:GetChildren()) do
-            local number = tonumber(reward.Name:match("^Reward_?(%d+)$"))
+            local number = tonumber(reward.Name:match("^Reward_(%d+)$"))
             if number and reward:IsA("GuiObject") then
                 local badge = indexRewardBadge(reward)
                 -- Missing rewards or badges mean the selected category is still loading.
@@ -11369,7 +11505,7 @@ local function claimIndexCategory(ctx, category)
             end
             setStatus("Claiming Index " .. category.Name .. ": " .. tostring(remaining) .. " badge(s) remaining...")
             if pending and now >= nextClick then
-                local didClick = clickButton(ctx, pending.object, false, function()
+                local didClick = clickRewardCard(ctx, pending.object, function()
                     return path(ctx.indexFrame, {"Content", "Scroll", "Rewards", "Track"}) == snapshot.track
                         and pending.cards:IsDescendantOf(snapshot.track)
                         and pending.object.Parent == pending.cards and visible(pending.object)
@@ -11559,9 +11695,9 @@ local sequence = {
         if not ok then error(result, 0) end
         return result
     end},
+    {name = "Index", run = runIndex, frameName = "IndexFrame", frameKey = "indexFrame"},
     {name = "Events", run = runEvents, frameName = "EventsFrameV2", frameKey = "eventsFrame"},
     {name = "Mailbox", run = runMailbox, frameName = "MailboxFrame", frameKey = "mailboxFrame"},
-    {name = "Index", run = runIndex, frameName = "IndexFrame", frameKey = "indexFrame"},
 }
 modules.autoSequence = {
     cleanup = cleanupSequence,
@@ -11609,7 +11745,7 @@ modules.autoSequence = {
             assert(closed, stage.name .. " cleanup failed; sequence stopped.")
             log(tostring(result), "DONE", ctx)
         end
-        return trialOnly and "Finished: Trial." or "Finished: Sell > Events > Mailbox > Index."
+        return trialOnly and "Finished: Trial." or "Finished: Sell > Index > Events > Mailbox."
     end,
     setBusy = function(running)
         local claimRunning = running and activeRun == "autoSequence"
