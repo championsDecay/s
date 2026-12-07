@@ -815,10 +815,9 @@ local function logError(scope, message)
     -- Retry monitors own their recovery state; actual stage errors remain until recovery/restart.
     if scope ~= "Retry" then
         local stage = activeStage or activeRun or scope or "General"
-        if not scriptErrors.stages[stage] then
-            scriptErrors.stages[stage] = true
-            scriptErrors.onChanged()
-        end
+        local wasReported = scriptErrors.stages[stage] ~= nil
+        scriptErrors.stages[stage] = tostring(message)
+        if not wasReported then scriptErrors.onChanged() end
     end
     consoleWarn(consolePrefix(scope) .. " Error: " .. tostring(message))
 end
@@ -862,8 +861,10 @@ local function newRetryMonitor(operation)
             local source = scriptErrors.retries[report]
             if source then
                 source.stage, source.run = activeStage, activeRun
+                source.message = tostring(operation) .. (detail and (": " .. tostring(detail)) or "")
             else
-                scriptErrors.retries[report] = {stage = activeStage, run = activeRun}
+                scriptErrors.retries[report] = {stage = activeStage, run = activeRun,
+                    message = tostring(operation) .. (detail and (": " .. tostring(detail)) or "")}
                 scriptErrors.onChanged()
             end
         end
@@ -1540,6 +1541,9 @@ do
     local updateStatus = label(minimizedControls, "", UDim2.fromOffset(0, 186), UDim2.new(1, 0, 0, 0), 11)
     updateStatus.Name, updateStatus.Visible = "MinimizedUpdateStatus", false
     local currentStatus
+    minimizedActions.getCurrentStatus = function()
+        return currentStatus and currentStatus.Text or ""
+    end
     minimizedActions.getHeight = function()
         return CONFIG.UI.MinimizedHeight + (minimizedActions.presetExtraHeight or 0)
             + (updateStatus.Visible and 4 + updateStatus.Size.Y.Offset or 0)
@@ -1685,13 +1689,70 @@ do
 end
 
 do
-    local notificationBox = make("TextLabel", minimizedControls, {
+    local notificationBox = make("TextButton", minimizedControls, {
         Name = "MinimizedNotificationBox", Position = UDim2.fromOffset(0, 158), Size = UDim2.new(1, 0, 0, 24),
         BackgroundColor3 = colors.idle, BackgroundTransparency = 0, BorderSizePixel = 0, Visible = true,
         Text = "Notifications", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = colors.text,
         TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 5,
     })
     corner(notificationBox)
+    notificationBox.Active, notificationBox.AutoButtonColor = true, false
+    runScope.buttonOwners[notificationBox.Activated] = notificationBox
+    runScope.masterAllowed[notificationBox] = true
+    connect(notificationBox.Activated, function()
+        local old = gui:FindFirstChild("NotificationDetailsPopup")
+        if old then old:Destroy() end
+        local messages, errors = {}, {}
+        local current = minimizedActions.getCurrentStatus and minimizedActions.getCurrentStatus() or ""
+        local page = pages[activeStage or activeRun]
+        local stageText = page and page.status and page.status.Text or ""
+        if current ~= "" then table.insert(messages, current) end
+        if stageText ~= "" and stageText ~= current then table.insert(messages, stageText) end
+        for stage, message in pairs(scriptErrors.stages) do
+            table.insert(errors, tostring(stage) .. ": " .. tostring(message))
+        end
+        for _, source in pairs(scriptErrors.retries) do
+            table.insert(errors, tostring(source.stage or source.run or "Retry") .. ": " .. tostring(source.message or "Still retrying."))
+        end
+        table.sort(errors)
+        for _, message in ipairs(errors) do table.insert(messages, message) end
+        if #messages == 0 then table.insert(messages, notificationBox.Text) end
+        local popup = make("Frame", gui, {
+            Name = "NotificationDetailsPopup", Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = colors.bg, BorderSizePixel = 0, Active = true, ZIndex = 100,
+        })
+        local heading = label(popup, "Status / errors", UDim2.fromOffset(12, 12), UDim2.new(1, -116, 0, 36), 24)
+        heading.TextColor3, heading.Font = colors.text, Enum.Font.GothamBold
+        local close = button(popup, "Close", UDim2.new(1, -98, 0, 8), UDim2.fromOffset(86, 40))
+        close.TextSize = 22
+        local scroll = make("ScrollingFrame", popup, {
+            Name = "MessageScroll", Position = UDim2.fromOffset(12, 60), Size = UDim2.new(1, -24, 1, -72),
+            BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 8,
+            CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+        })
+        local body = label(scroll, table.concat(messages, "\n\n"), UDim2.fromOffset(0, 0), UDim2.new(1, -16, 0, 0), 22)
+        body.Name, body.TextColor3, body.RichText = "NotificationMessage", colors.text, false
+        body.TextScaled, body.TextWrapped = false, true
+        body.AutomaticSize = Enum.AutomaticSize.Y
+        local function fitMessage()
+            if not popup.Parent then return end
+            local width, height = math.max(1, scroll.AbsoluteSize.X - 16), math.max(1, scroll.AbsoluteSize.Y)
+            -- Fill the available space for short messages, and scroll long messages at a readable minimum size.
+            local selectedSize = 22
+            for size = 48, 22, -1 do
+                local bounds = game:GetService("TextService"):GetTextSize(body.Text, size, body.Font, Vector2.new(width, math.huge))
+                if bounds.Y <= height then selectedSize = size; break end
+            end
+            body.TextSize = selectedSize
+            body.Size = UDim2.new(1, -16, 0, height)
+        end
+        local sizeConnection = scroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitMessage)
+        -- Popup-owned connections are released on Close, replacement, or script UI destruction.
+        popup.Destroying:Once(function() sizeConnection:Disconnect() end)
+        close.Activated:Once(function() popup:Destroy() end)
+        fitMessage()
+    end)
     local function refreshNotification()
         if not alive then return end
         local hasError = scriptErrors.hasAny()
