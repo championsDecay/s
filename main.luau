@@ -231,7 +231,15 @@ local CONFIG = {
                "Restriction Breaker",
                "Halo Attendant",
                "Seven Sword Ninja",
-               "Fourth Lightning Shadow"
+               "Fourth Lightning Shadow",
+               "Strongest Mortal",
+               "Ruins Hunter",
+               "Sword Saint",
+               "Flower Kimono Captain",
+               "Smiling Snake",
+               "Stealth Chef",
+               "Empty Heart",
+               "Fallen Lionheart"
             } },
         },
         TradeBagPoll = 0.15,
