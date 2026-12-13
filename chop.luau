@@ -1,4 +1,8 @@
 local Config = {
+    IdleAtTrainingLog = true,
+    WalkAroundLog = true,
+    IdleWalkSeconds = {3, 5},
+    AntiAFK = true,
     AutoTutorial = true,
     AutoTrade = true, -- Main accepts anyone. Other accounts offer all points and chocolate.
     TradeStartSeconds = {10, 20}, -- First request after ClientLoaded.
@@ -36,6 +40,23 @@ if not plr then
 end
 
 local playerGui = plr:WaitForChild("PlayerGui")
+
+-- External loader only. A failed download must not interrupt startup.
+if Config.AntiAFK and not plr:GetAttribute("LocalPasteAntiAFK") then
+    plr:SetAttribute("LocalPasteAntiAFK", true)
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local source = game:HttpGet("https://pastebin.com/raw/NC9qhZEr")
+            local run, why = loadstring(source)
+            if not run then error(why) end
+            run()
+        end)
+        if not ok then
+            plr:SetAttribute("LocalPasteAntiAFK", nil)
+            warn("[Anti-AFK] Pastebin loader failed", err)
+        end
+    end)
+end
 
 -- Bottom-left launcher marker, independent of tutorial progress.
 task.spawn(function()
@@ -219,7 +240,7 @@ local previous = tradeEnv.EggHubTrade
 local function retryDelay()
     return math.random(Config.TradeRetrySeconds[1], Config.TradeRetrySeconds[2])
 end
-local reuse = Config.AutoTrade and previous and previous.requestVersion == 5 and previous.player == plr
+local reuse = Config.AutoTrade and previous and previous.requestVersion == 6 and previous.player == plr
     and previous.configuredMinimum == Config.MinimumPoints
     and previous.username == Config.MainUsername and previous.connection
     and previous.connection.Connected and previous.remote
@@ -228,7 +249,7 @@ if not reuse and previous and previous.connection then previous.connection:Disco
 if not reuse and previous and previous.pointsListener then previous.pointsListener:Disconnect() end
 local session = reuse and previous or {player = plr, username = Config.MainUsername}
 session.teleport = Config.TeleportToMain
-session.requestVersion = 5
+session.requestVersion = 6
 session.configuredMinimum = Config.MinimumPoints
 session.minimumPoints = math.max(21, tonumber(Config.MinimumPoints) or 21)
 session.alreadyTraded = Config.AlreadyTraded
@@ -345,6 +366,9 @@ local function startTrade()
         return active() and current == deal and players:GetPlayerByUserId(deal.id) == deal.player
             and deal.id ~= plr.UserId and (receiver or deal.id == mainId)
     end
+    session.hasPendingTrade = function()
+        return current and valid(current) and (current.preparing or os.clock() < current.expires)
+    end
     session.connection = trade.OnClientEvent:Connect(function(action, data)
         if not active() then return end
         if receiver and not current then
@@ -397,7 +421,7 @@ local function startTrade()
                 print("[Trade] Skipping previously traded sender", id)
                 return
             end
-            local deal = {id = id, player = sender}
+            local deal = {id = id, player = sender, expires = os.clock() + session.retryDelay}
             current = deal
             session.pauseUntil = os.clock() + 4
             task.delay(0.25, function()
@@ -481,6 +505,7 @@ local function startTrade()
                 if not current or (root.Position - target.Position).Magnitude > 8 then
                     session.pauseUntil = os.clock() + 4
                     print("[Trade] Moving near @" .. main.Name)
+                    session.lastApproach = os.clock()
                     root.CFrame = target.CFrame * CFrame.new(0, 0, 3)
                     task.wait(1)
                 elseif due and due > os.clock() then
@@ -501,7 +526,7 @@ local function startTrade()
                 return
             end
             print("[Trade] Requesting", main.Name)
-            current = {id = mainId, player = main, open = true}
+            current = {id = mainId, player = main, open = true, expires = os.clock() + Config.TradeRetrySeconds[2] + 2}
             trade:FireServer("request", mainId)
             scheduleRetry()
         end
@@ -596,6 +621,81 @@ elseif not plr:GetAttribute("LocalStartupSettingsSent") then
 end
 
 local function getStep() return plr:GetAttribute("TutorialStep") end
+local function ownedLogPosition()
+    local plots = workspace:FindFirstChild("Plots")
+    if not plots then return end
+    for _, plot in ipairs(plots:GetChildren()) do
+        if tostring(plot:GetAttribute("OwnerUserId")) == tostring(plr.UserId) then
+            local base = plot:FindFirstChild("Base")
+            local training = base and base:FindFirstChild("Training")
+            local log = training and training:FindFirstChild("TrainingLog")
+            if log and log:IsA("BasePart") then return log.Position end
+            if log and log:IsA("Model") then return log:GetBoundingBox().Position end
+        end
+    end
+end
+
+-- Walk between nearby points around the owned log without accumulating drift.
+local function walkNearLog(root, pos)
+    local humanoid = root.Parent:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 or humanoid.Sit or root.Anchored then return end
+    local delta = root.Position - pos
+    local flat = Vector3.new(delta.X, 0, delta.Z)
+    local radius = flat.Magnitude
+    local offset
+    if radius > 3 then
+        offset = flat.Unit * math.max(2, radius - 2)
+    elseif radius < 1 then
+        offset = Vector3.new(0, 0, 2)
+    else
+        local angle = math.atan2(flat.Z, flat.X)
+        local direction = math.random(0, 1) == 0 and -1 or 1
+        angle = angle + direction * math.rad(math.random(42, 60))
+        offset = Vector3.new(math.cos(angle), 0, math.sin(angle)) * math.max(2, radius)
+    end
+    humanoid:MoveTo(Vector3.new(pos.X + offset.X, root.Position.Y, pos.Z + offset.Z))
+end
+
+local idleToken = {}
+tradeEnv.EggHubIdle = idleToken
+if Config.IdleAtTrainingLog then
+    task.spawn(function()
+        task.wait(5)
+        local parkedRoot, lastApproach
+        while tradeEnv.EggHubIdle == idleToken and plr.Parent do
+            local delay = 3
+            local busy = getStep() ~= nil or plr:GetAttribute("LocalTutorialRunning")
+                or session.inTrade or (session.pauseUntil or 0) > os.clock()
+                or (session.hasPendingTrade and session.hasPendingTrade())
+            local root = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if busy or not root then
+                parkedRoot = nil
+            elseif root ~= parkedRoot or lastApproach ~= session.lastApproach then
+                local pos = ownedLogPosition()
+                if pos then
+                    if (root.Position - pos).Magnitude > 8 then
+                        root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 3))
+                        print("[Idle] Moving to owned TrainingLog")
+                    else
+                        parkedRoot = root
+                        lastApproach = session.lastApproach
+                    end
+                end
+            elseif Config.WalkAroundLog then
+                local pos = ownedLogPosition()
+                if not pos or (root.Position - pos).Magnitude > 8 then
+                    parkedRoot = nil
+                else
+                    walkNearLog(root, pos)
+                end
+            end
+            if parkedRoot and Config.WalkAroundLog then
+                delay = math.random(Config.IdleWalkSeconds[1], Config.IdleWalkSeconds[2])
+            end
+            task.wait(delay)
+        end
+    end)
+end
 if not Config.AutoTutorial then
     return
 end
@@ -783,12 +883,12 @@ end
 
 local function goToTrainingLog()
     travel("Base")
-    local trainingLog = myPlot:FindFirstChild("TrainingLog", true)
-    if not trainingLog then
+    waitForTrade()
+    local pos = ownedLogPosition()
+    if not pos then
         warn("TrainingLog not found on the player's plot.")
         return false
     end
-    local pos = trainingLog:IsA("BasePart") and trainingLog.Position or trainingLog:GetBoundingBox().Position
     tp(pos + Vector3.new(0, -2, 3))
     if (hrp.Position - pos).Magnitude > 12 then
         warn("TrainingLog teleport was not confirmed.")
