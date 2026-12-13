@@ -1,3 +1,96 @@
+local Players = game:GetService("Players")
+local function getPlayerGui()
+    local player = Players.LocalPlayer
+    while not player do
+        Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+        player = Players.LocalPlayer
+    end
+    return player:WaitForChild("PlayerGui")
+end
+
+-- The launcher marker appears as soon as Roblox loads, independently of the panel.
+local function startMarker()
+    local playerGui = getPlayerGui()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    local name = "LauncherReadinessMarkerV1"
+    local old = playerGui:FindFirstChild(name)
+    if old and old:IsA("ScreenGui") then old:Destroy() end
+
+    local overlay = Instance.new("ScreenGui")
+    overlay.Name = name
+    overlay.ResetOnSpawn = false
+    overlay.IgnoreGuiInset = true
+    overlay.DisplayOrder = 2147483647
+    overlay.ZIndexBehavior = Enum.ZIndexBehavior.Global
+    pcall(function()
+        overlay.ScreenInsets = Enum.ScreenInsets.None
+        overlay.ClipToDeviceSafeArea = false
+    end)
+
+    local function frame(parent, id, z)
+        local item = Instance.new("Frame")
+        item.Name = id
+        item.BorderSizePixel = 0
+        item.Active, item.Selectable = false, false
+        item.ZIndex = z
+        item.Parent = parent
+        return item
+    end
+    local canvas = frame(overlay, "Canvas", 2147483645)
+    canvas.Size = UDim2.fromScale(1, 1)
+    canvas.BackgroundTransparency = 1
+    local marker = frame(canvas, "Marker", 2147483646)
+    marker.AnchorPoint = Vector2.new(0, 1)
+    marker.BackgroundColor3 = Color3.fromRGB(17, 23, 35)
+    local cells = {}
+    for index, color in ipairs({
+        Color3.fromRGB(235, 19, 215), Color3.fromRGB(19, 231, 215),
+        Color3.fromRGB(245, 221, 35), Color3.fromRGB(41, 231, 83),
+    }) do
+        local cell = frame(marker, "Cell" .. index, 2147483647)
+        cell.BackgroundColor3 = color
+        cells[index] = cell
+    end
+
+    local function layout()
+        local size = canvas.AbsoluteSize
+        local short = math.min(size.X, size.Y)
+        local edge = math.clamp(math.floor(short * 0.045 + 0.5), 12, 32)
+        edge -= edge % 2
+        local margin = math.clamp(math.floor(short * 0.015 + 0.5), 3, 12)
+        local half = (edge - 2) / 2
+        marker.Size = UDim2.fromOffset(edge, edge)
+        marker.Position = UDim2.new(0, margin, 1, -margin)
+        for index, cell in ipairs(cells) do
+            cell.Size = UDim2.fromOffset(half, half)
+            cell.Position = UDim2.fromOffset(1 + (index - 1) % 2 * half, 1 + math.floor((index - 1) / 2) * half)
+        end
+    end
+    canvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+    local teleport = Players.LocalPlayer.OnTeleport:Connect(function(status)
+        overlay.Enabled = status == Enum.TeleportState.Failed
+    end)
+    local pending = false
+    local added = playerGui.ChildAdded:Connect(function(child)
+        if pending or child == overlay or not child:IsA("ScreenGui") or child.DisplayOrder < overlay.DisplayOrder then return end
+        pending = true
+        task.defer(function()
+            pending = false
+            if overlay.Parent == playerGui then
+                overlay.Parent = nil
+                overlay.Parent = playerGui
+            end
+        end)
+    end)
+    overlay.Destroying:Connect(function()
+        teleport:Disconnect()
+        added:Disconnect()
+    end)
+    overlay.Parent = playerGui
+    layout()
+end
+task.spawn(startMarker)
+
 -- Subscribe first so the ready message cannot slip past the history check.
 do
     local logs = game:GetService("LogService")
