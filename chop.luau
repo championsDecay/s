@@ -41,6 +41,20 @@ if not startupReady() then
     warn("Tutorial startup timed out waiting for client, step, remotes, or owned plot.")
     return
 end
+-- Apply these once per script run, after the game client is ready.
+local settingsRemote = game:GetService("ReplicatedStorage").EggGame.Remotes:WaitForChild("Settings")
+local startupSettings = {
+    {"LowGraphics", true},
+    {"Music", false},
+    {"Sounds", false},
+    {"HideOthersPets", true},
+    {"SmallPets", true},
+}
+for _, setting in ipairs(startupSettings) do
+    settingsRemote:FireServer(setting[1], setting[2])
+    task.wait(0.2)
+end
+print("Startup settings sent once.")
 local char = plr.Character or plr.CharacterAdded:Wait()
 local hrp = char:WaitForChild("HumanoidRootPart")
 local Remotes = game:GetService("ReplicatedStorage").EggGame.Remotes
@@ -239,10 +253,6 @@ while true do
     end
 
     attempts[step] = (attempts[step] or 0) + 1
-    if attempts[step] > 3 then
-        warn("Tutorial stopped: step " .. step .. " did not advance after 3 attempts.")
-        break
-    end
     print("Tutorial step:", step, "attempt", attempts[step])
 
 -- ==========================================
@@ -251,7 +261,9 @@ while true do
 if step == "Chop" then
     print("\n=== STEP: Chop / Collect Marked Apple ===")
     travel("Farm")
-    if not collectMarkedApple() then
+    if getMarkedApple() then
+        collectMarkedApple()
+    else
         local trees = workspace.Lobby.TreeZones.Zone1.Trees
         local tutorialTree = plr:GetAttribute("TutorialTree")
         local tree, closest = nil, math.huge
@@ -473,5 +485,6 @@ end
         lastStep = step
     else
         warn("Step still " .. step .. "; retrying after no progress was confirmed.")
+        wait(5)
     end
 end
