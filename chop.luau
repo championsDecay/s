@@ -74,12 +74,33 @@ end
 
 -- Helper: Press E Virtually
 local function pressE(holdDuration)
+    -- Emulator input and proximity prompts need time to register after moving.
+    wait(2)
+    local emulatorHold = math.max((holdDuration or 0) + 1.5, 5)
     hrp.Anchored = true
     VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-    wait(holdDuration or 0.2)
+    wait(emulatorHold)
     VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-    wait(1.5)
+    wait(2.5)
     hrp.Anchored = false
+end
+
+-- Trigger a specific proximity prompt directly. Hold extra long on emulators.
+local function holdPrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then
+        return false
+    end
+    local part = prompt.Parent
+    while part and not part:IsA("BasePart") do part = part.Parent end
+    if part and (hrp.Position - part.Position).Magnitude > math.max(prompt.MaxActivationDistance - 1, 2) then
+        hrp.CFrame = CFrame.new(part.Position + Vector3.new(0, 2, 0))
+    end
+    wait(2)
+    prompt:InputHoldBegin()
+    wait(math.max(prompt.HoldDuration + 2, 5))
+    prompt:InputHoldEnd()
+    wait(2)
+    return true
 end
 
 -- Helper: Center Screen Click
@@ -149,11 +170,16 @@ local function collectMarkedApple()
 
     local stepBefore = getStep()
     local prompt = apple:FindFirstChildWhichIsA("ProximityPrompt", true)
-    local holdDuration = prompt and math.max(prompt.HoldDuration + 0.3, 0.4) or 1
-    for attempt = 1, 3 do
+    if not prompt then
+        warn("Marked apple has no ProximityPrompt.")
+        return false
+    end
+    local deadline = os.clock() + 60
+    local attempt = 0
+    while os.clock() < deadline do
+        attempt += 1
         print("  Collecting apple... (" .. attempt .. ")")
-        pressE(holdDuration)
-        wait(1)
+        if not holdPrompt(prompt) then break end
         if getStep() ~= stepBefore or not apple:IsDescendantOf(workspace) then
             print("✅ Apple pickup confirmed")
             local nextPosition = Vector3.new(85.427315, 3.096320, -7.482294)
@@ -167,7 +193,7 @@ local function collectMarkedApple()
         end
         -- Remain near the apple for another attempt; do not teleport again.
     end
-    warn("Apple pickup was not confirmed after 3 nearby attempts.")
+    warn("Apple pickup was not confirmed within 60 seconds.")
     return false
 end
 
@@ -295,8 +321,16 @@ elseif step == "Feed" then
     if incubator then
         local primary = incubator.PrimaryPart or incubator:FindFirstChildWhichIsA("BasePart")
         tp(primary.Position)
-        print("  Pressing E to feed...")
-        pressE()
+        local feedPrompt
+        for _, item in ipairs(incubator:GetDescendants()) do
+            if item:IsA("ProximityPrompt") and item.Enabled
+                and item.ActionText:lower():find("feed") then
+                feedPrompt = item
+                break
+            end
+        end
+        print("  Feeding incubator...")
+        if not holdPrompt(feedPrompt) then pressE() end
     end
     wait(1)
 
@@ -311,8 +345,9 @@ elseif step == "Take" or step == "TakeEgg" then
     if incubator then
         local primary = incubator.PrimaryPart or incubator:FindFirstChildWhichIsA("BasePart")
         tp(primary.Position)
-        print("  Pressing E to take egg...")
-        pressE()
+        local eggPrompt = incubator:FindFirstChild("EggPrompt", true)
+        print("  Taking egg...")
+        if not holdPrompt(eggPrompt) then pressE() end
     end
     wait(1)
 
@@ -384,7 +419,7 @@ elseif step == "Hatch" then
                 tp(part.Position)
                 wait(1)
             end
-            pressE(math.max(hatchPrompt.HoldDuration + 0.2, 0.2))
+            holdPrompt(hatchPrompt)
         end
     else
         warn("No ready, enabled HatchPrompt found on an egg owned by this player.")
