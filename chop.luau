@@ -86,7 +86,7 @@ local statusText = "Starting"
 local toggle
 local Tabs = {{
     Id = "tutorial", Name = "Auto Tutorial",
-    Description = "Stay beside the TrainingLog until Force reaches 2K. Starting at 2K or higher clears the local scene except for Plate, Ground, TrainingLog and essential objects. Stop to restore it.",
+    Description = "Stay beside the TrainingLog until Force reaches 2K. At 2K or higher, cleanup runs on startup or after the tutorial. It keeps Plate, Ground, TrainingLog and essential objects.",
     OnChange = function(enabled) toggle(enabled) end,
 }}
 local UserInputService = game:GetService("UserInputService")
@@ -333,7 +333,6 @@ local function showStatus(text)
 end
 
 -- Keep the entire protected subtree and the ancestors needed to reach it.
-local removed = {}
 local function clearScene()
     local keep, ancestors = {}, {}
     local function protect(obj)
@@ -356,21 +355,12 @@ local function clearScene()
             if keep[obj] then continue end
             if ancestors[obj] then
                 prune(obj)
-            elseif pcall(function() obj.Parent = nil end) then
-                removed[obj] = parent
+            else
+                pcall(function() obj.Parent = nil end)
             end
         end
     end
     prune(workspace)
-end
-
-local function restoreScene()
-    for obj, parent in pairs(removed) do
-        if not obj.Parent and (parent == workspace or parent:IsDescendantOf(workspace)) then
-            pcall(function() obj.Parent = parent end)
-        end
-    end
-    table.clear(removed)
 end
 
 local worker, releaseInput
@@ -628,8 +618,15 @@ local function runTutorial()
         return true
     end
 
+    local function finishTutorial(force)
+        clearScene()
+        print("=== TUTORIAL COMPLETE ===", force)
+        return "Complete • Scene cleared"
+    end
+
     local function stayAtLog()
-        if (readForce() or 0) >= FORCE_GOAL then return "Complete • 2K reached" end
+        local current = readForce()
+        if current and current >= FORCE_GOAL then return finishTutorial(current) end
         showStatus("Finding TrainingLog")
         travel("Base")
         local nextMove = 0
@@ -637,8 +634,7 @@ local function runTutorial()
         while true do
             local force = readForce()
             if force and force >= FORCE_GOAL then
-                print("=== TUTORIAL COMPLETE ===", force)
-                return "Complete • 2K reached"
+                return finishTutorial(force)
             end
             local log = myPlot:FindFirstChild("TrainingLog", true)
             local character = plr.Character
@@ -957,7 +953,6 @@ toggle = function(enabled)
     if worker and coroutine.status(worker) ~= "dead" then task.cancel(worker) end
     worker = nil
     releaseHeld()
-    restoreScene()
     if not enabled then return end
     worker = task.defer(function()
         local ok, result, cleared = pcall(runTutorial)
@@ -965,7 +960,6 @@ toggle = function(enabled)
         releaseHeld()
         if not ok then
             warn("Tutorial stopped:", result)
-            restoreScene()
             result = "Error • See console"
         end
         if not cleared then selected.enabled = false end
